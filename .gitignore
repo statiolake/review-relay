@@ -7,3 +7,4 @@ node_modules/
 vscode/bin/
 vscode/dist/
 vscode/dist-test/
+devhub/dist/

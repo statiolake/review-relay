@@ -1,0 +1,25 @@
+{
+  "name": "review-relay-devhub",
+  "private": true,
+  "description": "Review Relay's DevHub extension: the machine part running the core, the ui part drawing it",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@devhub/api": "github:statiolake/devhub#421277246efc7166f0a8d15c08ce890af24f4ed6&path:/packages/extension-api",
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

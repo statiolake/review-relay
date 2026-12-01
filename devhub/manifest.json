@@ -1,0 +1,22 @@
+{
+  "name": "review",
+  "title": "Review Relay",
+  "version": "0.5.0",
+  "apiVersion": 1,
+  "activation": [],
+  "parts": {
+    "machine": {
+      "main": "dist/machine.js",
+      "node": {
+        "exec": [
+          "${extension}/bin/darwin-amd64/review-relay",
+          "${extension}/bin/darwin-arm64/review-relay",
+          "${extension}/bin/linux-amd64/review-relay",
+          "${extension}/bin/linux-arm64/review-relay"
+        ],
+        "fs": { "read": ["${root}", "${git}"] }
+      },
+      "capabilities": []
+    }
+  }
+}

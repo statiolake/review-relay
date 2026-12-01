@@ -12,7 +12,7 @@ package and `internal/`) and its **front-ends**:
 | `internal/viewer`, `internal/app`, `internal/macapp`, `window_*.go` | the standalone viewer: a window (WebView; the resident app on macOS) or a browser, a front-end of the core like the others |
 | `vscode/` | the VS Code extension (comments in VS Code's own UI) |
 | `nvim/` | the Neovim plugin (comments on buffers) |
-| `devhub/` | DevHub's extension (to come: a `machine` part running the core, a `ui` part drawing it) |
+| `devhub/` | DevHub's extension: a `machine` part running the core (a `ui` part drawing it to come) |
 
 ```
                  agents ── review-relay comments … (CLI) ──┐
@@ -207,11 +207,21 @@ else.
   maintained is open. Its core is `bin/<os>-<arch>/review-relay` of
   `nvim/`, else of this checkout (`scripts/build-bins.sh host`), else
   `cmd` in `setup()`.
-- **DevHub** (`devhub/`, to come): a `machine` part running the core of the
-  Workspace's machine's platform over `attach`, asking for a scope's
-  files, views and marks; a `ui` part drawing them. Its comments are
+- **DevHub** (`devhub/`): built with pnpm against `@devhub/api`, taken
+  from statiolake/devhub at a commit (`devhub/package.json`). Its
+  `machine` part (`devhub/src/machine/`) runs where the Workspace's files
+  are: it starts `bin/<os>-<arch>/review-relay attach` from the
+  extension's directory as a child of its own (`core.ts`), and answers the
+  `ui` part a scope's files, a file's view and the marks (`protocol.ts`:
+  the methods, their arguments and answers); while the page is shown it
+  follows the folder and the repository's `HEAD` and refs with DevHub's
+  `std/watch` (its manifest reads `${root}` and `${git}`, the git
+  directories, so a linked worktree is followed too) and the core's
+  `state` events, and tells the `ui` part when the followed scope's files
+  change. It keeps the front-end's state (scope, recent revisions,
+  toggles, comments) in DevHub's `workspace.storage`. Its comments are
   DevHub's (messages to the Agent beside the area), not the core's
-  threads.
+  threads, so it draws no `navigate` event. The `ui` part is to come.
 
 ## Releases
 

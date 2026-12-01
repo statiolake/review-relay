@@ -24,8 +24,17 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - run: corepack enable
       - name: The tag is the version
-        run: test "v$(jq -r .version vscode/package.json)" = "$GITHUB_REF_NAME"
+        run: |
+          test "v$(jq -r .version vscode/package.json)" = "$GITHUB_REF_NAME"
+          test "v$(jq -r .version devhub/manifest.json)" = "$GITHUB_REF_NAME"
+      - name: Read statiolake/devhub (@devhub/api)
+        env:
+          TOKEN: ${{ secrets.DEVHUB_API_TOKEN }}
+        run: |
+          test -n "$TOKEN" || { echo "DEVHUB_API_TOKEN is not set: @devhub/api cannot be fetched" >&2; exit 1; }
+          git config --global url."https://x-access-token:$TOKEN@github.com/".insteadOf "https://github.com/"
       - name: Build the assets
         run: scripts/release-assets.sh release
       - name: The host's core reports the version
