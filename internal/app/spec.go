@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/statiolake/review-relay/internal/workspace"
 )
 
 // Spec identifies one review: the workspace root and the `git diff`
@@ -21,38 +23,13 @@ type Spec struct {
 	DiffArgs []string `json:"diffArgs"`
 }
 
-// NormalizeDiffArgs rewrites git diff arguments to a canonical spelling, so
-// that equivalent invocations find the same window: --staged becomes
-// --cached and a trailing "--" with no paths after it is dropped. nil (file
-// mode) stays nil and any other input stays non-nil.
-func NormalizeDiffArgs(args []string) []string {
-	if args == nil {
-		return nil
-	}
-	out := make([]string, 0, len(args))
-	for i, a := range args {
-		if a == "--" {
-			out = append(out, args[i:]...) // paths follow; keep them verbatim
-			break
-		}
-		if a == "--staged" {
-			a = "--cached"
-		}
-		out = append(out, a)
-	}
-	if len(out) > 0 && out[len(out)-1] == "--" {
-		out = out[:len(out)-1]
-	}
-	return out
-}
+// NormalizeDiffArgs is workspace.NormalizeDiffArgs: equivalent
+// invocations find the same window.
+func NormalizeDiffArgs(args []string) []string { return workspace.NormalizeDiffArgs(args) }
 
-// Key is the identity of a review; equal Keys mean the same window.
-func (s Spec) Key() string {
-	if s.DiffArgs == nil {
-		return s.Root + "\x00files"
-	}
-	return s.Root + "\x00diff\x00" + strings.Join(NormalizeDiffArgs(s.DiffArgs), "\x00")
-}
+// Key is the identity of a review; equal Keys mean the same window, and the
+// same diff (with the same reviewed marks) for every front-end.
+func (s Spec) Key() string { return workspace.DiffKey(s.Root, s.DiffArgs) }
 
 // FrameName names the saved window frame of this review.
 func (s Spec) FrameName() string {

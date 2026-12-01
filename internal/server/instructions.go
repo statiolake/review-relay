@@ -2,14 +2,15 @@ package server
 
 import "fmt"
 
-// AgentInstructions is the text copied for pasting into an agent chat.
+// AgentInstructions is the text a front-end copies for pasting into an agent
+// chat (GET /v1/instructions).
 func AgentInstructions(endpoint, cliPath, root string) string {
 	cli := fmt.Sprintf("%q --workspace %q", cliPath, root)
 	return fmt.Sprintf(`# Review Relay live review comments
 
-Comments written in the Review Relay viewer and through this interface share one live store.
+Comments written in the Review Relay viewer or an editor (VS Code or Neovim, through Review Relay) and through this interface share one live review.
 
-Use the CLI below; it finds the running viewer from the workspace path, so it keeps working after the viewer restarts. Run it outside a sandbox that blocks local connections or access to the temporary directory.
+Use the CLI below; it finds the running review from the workspace path, so it keeps working after the viewer or the editor restarts. Run it outside a sandbox that blocks local connections or access to the temporary directory.
 CLI executable: %[2]s
 Workspace root: %[3]s
 
@@ -21,7 +22,7 @@ Workspace root: %[3]s
 4. Before every reply, inspect the updated code and explicitly choose the most appropriate current path and line range. Supply that location even when unchanged. If the file moved or was deleted, choose the relevant replacement file. The reply moves the whole thread, including earlier comments, to that location.
 5. Re-read the comments after writing to verify the live state.
 6. Do not delete comments unless the user explicitly asks you to. Never clear all comments without explicit confirmation. Resolve or reopen threads only when the user asks; replying to a resolved thread reopens it, so do not reply to one unless asked.
-7. If the connection fails, retry the same command outside the sandbox before asking the user to check that the viewer is running.
+7. If the connection fails, retry the same command outside the sandbox before asking the user to check that the workspace is open in the viewer or their editor.
 
 ## CLI
 
@@ -35,13 +36,15 @@ Workspace root: %[3]s
 
 Available commands: `+"`health`, `comments list`, `comments add`, `comments reply`, `comments resolve`, `comments unresolve`, `comments remove`, `comments clear`, and `navigate`"+`. Use `+"`--help`"+` for complete syntax. Responses are JSON; errors go to stderr.
 
+`+"`navigate`"+` shows a comment or a location in the viewer windows and editors that have the review open.
+
 `+"`comments list`"+` returns { "overall": string, "comments": Comment[] }. Comment fields are `+"`id`, optional `parentId`, `path`, `line`, `endLine`, `body`, `author`, `source`, `createdAt`, and `resolved`"+` (true on the root of a resolved thread, omitted otherwise). A `+"`parentId`"+` identifies the root of an ordered thread; replies are never nested.
 
 Both add and reply require `+"`path`, `line`, and `body`"+`. Paths are slash-separated and relative to the workspace root. Line numbers are zero-based and inclusive (editor line 1 is line 0). Optional `+"`endLine`"+` defaults to `+"`line`"+`. Author is optional; CLI writes use the agent source. Deleting a root deletes its replies; deletion responses include `+"`remainingComments`"+`.
 
 ## HTTP interface
 
-The viewer currently listens on %[4]s (the port changes when it restarts). All responses are JSON. Send Content-Type: application/json for POST and PUT requests.
+The review currently listens on %[4]s (the port changes when it restarts). All responses are JSON. Send Content-Type: application/json for POST and PUT requests.
 
 - GET /health
 - GET /v1/comments (optional exact path filter: ?path=<encoded-path>; ?resolved=false keeps only open threads)

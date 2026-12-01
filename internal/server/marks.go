@@ -53,18 +53,35 @@ func (m *Marks) All() map[string]string {
 	return maps.Clone(m.marks)
 }
 
+// Snapshot is a file's content as it was marked: ID its git blob id (or
+// workspace.DeletedID, with no content).
+type Snapshot struct {
+	ID      string
+	Content []byte
+}
+
 // Set marks path reviewed with this content. The snapshot is written first,
 // so a stored mark always has one.
 func (m *Marks) Set(path, id string, content []byte) error {
+	return m.SetMany(map[string]Snapshot{path: {ID: id, Content: content}})
+}
+
+// SetMany marks several files at once, each with its snapshot.
+func (m *Marks) SetMany(files map[string]Snapshot) error {
+	if len(files) == 0 {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if id != workspace.DeletedID {
-		if err := writeFileAtomic(m.snapshot(id), content); err != nil {
-			return err
-		}
-	}
 	next := maps.Clone(m.marks)
-	next[path] = id
+	for path, snap := range files {
+		if snap.ID != workspace.DeletedID {
+			if err := writeFileAtomic(m.snapshot(snap.ID), snap.Content); err != nil {
+				return err
+			}
+		}
+		next[path] = snap.ID
+	}
 	return m.commit(next)
 }
 

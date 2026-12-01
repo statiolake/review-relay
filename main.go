@@ -1,6 +1,8 @@
-// Command review-relay is a lightweight review viewer whose inline comments
-// are shared live with coding agents through a loopback API and this same
-// executable's agent commands.
+// Command review-relay is Review Relay: the review of a workspace (comment
+// threads on lines of its files, its diffs and their reviewed marks) kept by
+// a loopback server, its front-ends — the standalone viewer here, and
+// `attach` for the VS Code extension, the Neovim plugin and DevHub — and the
+// agent CLI.
 package main
 
 import (
@@ -13,9 +15,15 @@ import (
 	"syscall"
 
 	"github.com/statiolake/review-relay/internal/app"
+	"github.com/statiolake/review-relay/internal/attach"
 	"github.com/statiolake/review-relay/internal/cli"
+	"github.com/statiolake/review-relay/internal/host"
 	"github.com/statiolake/review-relay/internal/workspace"
 )
+
+// version is the release's: vscode/package.json's (vscode/test/manifest.test.ts
+// checks it), printed by `review-relay version`.
+var version = "0.5.0"
 
 const usage = `Usage:
   review-relay [OPTIONS]                  view the files of the current directory
@@ -34,10 +42,25 @@ const usage = `Usage:
   it, and each invocation opens (or brings forward) its review's window and
   returns at once.
 
+  A workspace has one review, its comments shared by every window, editor
+  and agent of it: a window joins the review an editor or DevHub runs, or
+  runs it while open.
+
   Examples:
     review-relay HEAD~          changes since the previous commit, including uncommitted work
     review-relay main...HEAD    changes on this branch
     review-relay --             unstaged changes (plain "git diff")
+    review-relay -- serve       a diff argument named like a command below
+
+Front-ends and services:
+  ` + attach.Usage + `
+
+  review-relay serve [--workspace PATH]
+  Run the review of PATH's workspace (default: the current directory) with
+  no window until interrupted; prints its endpoint and root.
+
+  review-relay version
+  Print the version.
 
 ` + cli.Usage
 
@@ -55,6 +78,34 @@ func run(args []string) error {
 	}
 	if len(args) == 1 && args[0] == app.ResidentFlag {
 		return runResident()
+	}
+	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
+		fmt.Println(version)
+		return nil
+	}
+	if len(args) > 0 && args[0] == "attach" {
+		dir, rest, err := workspaceFlag(args[1:])
+		if err != nil {
+			return err
+		}
+		var opts attach.Options
+		for _, a := range rest {
+			if a != "--no-start" {
+				return fmt.Errorf("attach: unexpected argument %q\n\n%s", a, attach.Usage)
+			}
+			opts.NoStart = true
+		}
+		return attach.Run(dir, opts, os.Stdin, os.Stdout)
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		dir, rest, err := workspaceFlag(args[1:])
+		if err != nil {
+			return err
+		}
+		if len(rest) > 0 {
+			return fmt.Errorf("serve: unexpected argument %q", rest[0])
+		}
+		return serveReview(dir)
 	}
 	if isAgentCommand(args) {
 		return cli.Run(args, os.Stdout)
@@ -110,6 +161,48 @@ func isAgentCommand(args []string) bool {
 		}
 	}
 	return false
+}
+
+// workspaceFlag takes --workspace PATH out of args; PATH defaults to the
+// current directory.
+func workspaceFlag(args []string) (dir string, rest []string, err error) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--workspace" && i+1 < len(args):
+			dir = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--workspace="):
+			dir = strings.TrimPrefix(args[i], "--workspace=")
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if dir == "" {
+		dir, err = os.Getwd()
+	}
+	return dir, rest, err
+}
+
+// serveReview runs the review of dir's workspace with no window until
+// interrupted (`review-relay serve`).
+func serveReview(dir string) error {
+	ws, err := workspace.OpenEnv(dir, nil, nil)
+	if err != nil {
+		return err
+	}
+	r, err := host.Start(ws)
+	if err != nil {
+		return err
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	fmt.Printf("%s\t%s\n", r.Endpoint, r.Root)
+	var fatal error
+	select {
+	case fatal = <-r.Failed():
+	case <-signals:
+	}
+	return errors.Join(fatal, r.Close())
 }
 
 // startReview opens the review of the current directory in this process.

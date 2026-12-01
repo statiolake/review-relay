@@ -1,9 +1,12 @@
-// Package session lets the CLI find the running viewer for a directory. Each
-// viewer writes a descriptor file naming its workspace root and endpoint.
+// Package session is how a review is found: each running review server
+// writes a descriptor naming its workspace root and its loopback endpoint.
+// The agent CLI finds the review containing its directory; `attach` and the
+// viewer find the review of exactly their root. One descriptor per root (named after it,
+// created exclusively) keeps a root to one server.
 package session
 
 import (
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,88 +22,126 @@ import (
 // Dir is where descriptors live. Tests override it.
 var Dir = filepath.Join(os.TempDir(), "review-relay", "sessions")
 
+// version 3: one descriptor per root, named after it. Version 2 (the
+// viewer's, one random name per window) and the editors' version 1 (in
+// $TMPDIR/vscode-review-relay) are not read.
+const version = 3
+
 type descriptor struct {
 	Version  int    `json:"version"`
 	Endpoint string `json:"endpoint"`
 	Root     string `json:"root"`
 }
 
+// ErrRunning is returned by Register when a live review already serves root.
+var ErrRunning = errors.New("a review is already running for this workspace")
+
 // Registration is this process's descriptor file.
 type Registration struct{ file string }
 
-// Register publishes endpoint as the viewer for root.
+func fileOf(root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return filepath.Join(Dir, hex.EncodeToString(sum[:8])+".json")
+}
+
+// Register publishes endpoint as the review of root. It fails with
+// ErrRunning if a live review already has root; a descriptor left behind by
+// a review that was killed is replaced.
 func Register(root, endpoint string) (*Registration, error) {
 	if err := os.MkdirAll(Dir, 0o700); err != nil {
 		return nil, err
 	}
-	var id [16]byte
-	rand.Read(id[:]) // crypto/rand.Read never returns an error
-	file := filepath.Join(Dir, hex.EncodeToString(id[:])+".json")
-	encoded, err := json.Marshal(descriptor{Version: 2, Endpoint: endpoint, Root: root})
+	encoded, err := json.Marshal(descriptor{Version: version, Endpoint: endpoint, Root: root})
 	if err != nil {
 		return nil, err
 	}
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, append(encoded, '\n'), 0o600); err != nil {
+	file := fileOf(root)
+	// Written aside, then linked into place: a descriptor is never seen half
+	// written, and linking fails if another review got there first.
+	tmp, err := os.CreateTemp(Dir, ".new-*")
+	if err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, file); err != nil {
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(append(encoded, '\n'))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &Registration{file: file}, nil
+	for try := 0; try < 2; try++ {
+		err := os.Link(tmp.Name(), file)
+		if err == nil {
+			return &Registration{file: file}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if d, ok := read(file); ok && healthy(d.Endpoint) {
+			return nil, ErrRunning
+		}
+		os.Remove(file) // stale: its review is gone
+	}
+	return nil, ErrRunning
 }
 
 // Close removes the descriptor.
 func (r *Registration) Close() error { return os.Remove(r.file) }
 
-// Find returns the endpoint of the live viewer whose root is the deepest one
-// containing dir. Descriptors of viewers that no longer answer are skipped:
-// they are left behind when a viewer is killed.
+func read(file string) (descriptor, bool) {
+	encoded, err := os.ReadFile(file)
+	if err != nil {
+		return descriptor{}, false
+	}
+	var d descriptor
+	if json.Unmarshal(encoded, &d) != nil || d.Version != version || !isLoopback(d.Endpoint) {
+		return descriptor{}, false
+	}
+	return d, true
+}
+
+// Lookup returns the endpoint of the live review of exactly root.
+func Lookup(root string) (string, error) {
+	d, ok := read(fileOf(root))
+	if !ok || d.Root != root || !healthy(d.Endpoint) {
+		return "", fmt.Errorf("no review is running for %s", root)
+	}
+	return d.Endpoint, nil
+}
+
+// Find returns the endpoint of the live review whose root is the deepest one
+// containing dir. Descriptors of reviews that no longer answer are skipped:
+// they are left behind when a review is killed.
 func Find(dir string) (endpoint, root string, err error) {
-	requested, err := canonical(dir)
+	requested, err := Canonical(dir)
 	if err != nil {
 		return "", "", fmt.Errorf("resolve %q: %w", dir, err)
 	}
 	entries, err := os.ReadDir(Dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", "", errors.New("no review-relay viewer is running; start one with `review-relay` in the workspace")
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", "", err
 	}
-	var best []descriptor
+	var best *descriptor
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		encoded, err := os.ReadFile(filepath.Join(Dir, entry.Name()))
-		if err != nil {
-			continue // removed by its viewer while we were listing
-		}
-		var d descriptor
-		if json.Unmarshal(encoded, &d) != nil || d.Version != 2 || !isLoopback(d.Endpoint) {
-			continue // written by an incompatible version
-		}
-		if !contains(d.Root, requested) || !healthy(d.Endpoint) {
+		d, ok := read(filepath.Join(Dir, entry.Name()))
+		if !ok || !contains(d.Root, requested) || (best != nil && len(d.Root) <= len(best.Root)) || !healthy(d.Endpoint) {
 			continue
 		}
-		switch {
-		case len(best) == 0 || len(d.Root) > len(best[0].Root):
-			best = []descriptor{d}
-		case len(d.Root) == len(best[0].Root):
-			best = append(best, d)
-		}
+		best = &d
 	}
-	switch len(best) {
-	case 0:
-		return "", "", fmt.Errorf("no running review-relay viewer contains %q", requested)
-	case 1:
-		return best[0].Endpoint, best[0].Root, nil
+	if best == nil {
+		return "", "", fmt.Errorf("no review is running for %q; open it with `review-relay` (the viewer), in VS Code or Neovim (:ReviewRelay), or run `review-relay serve` in it", requested)
 	}
-	return "", "", fmt.Errorf("multiple review-relay viewers contain %q; use --endpoint to choose one", requested)
+	return best.Endpoint, best.Root, nil
 }
 
-func canonical(p string) (string, error) {
+// Canonical is p absolute, cleaned and with symlinks resolved (as far as it
+// exists).
+func Canonical(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
@@ -121,7 +162,7 @@ func isLoopback(endpoint string) bool {
 	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != ""
 }
 
-// healthy reports whether endpoint answers. A viewer that is gone refuses
+// healthy reports whether endpoint answers. A review that is gone refuses
 // the connection at once; a busy machine can take a while to answer, so the
 // wait is generous rather than tight.
 func healthy(endpoint string) bool {

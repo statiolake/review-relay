@@ -1,6 +1,7 @@
-// Package workspace answers what the viewer shows: which files to list, and
-// the lines of one file, either as plain text or as a diff against a git
-// revision given in `git diff` syntax.
+// Package workspace answers what every front-end shows: which files to
+// list, and the lines of one file, either as plain text or as a diff against
+// a git revision given in `git diff` syntax. A workspace is opened once (its
+// root) and asked for any diff of it (WithDiff).
 package workspace
 
 import (
@@ -15,7 +16,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // MaxFileSize is the largest file the viewer renders.
@@ -52,6 +55,11 @@ func OpenEnv(dir string, diffArgs []string, env []string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	if info, err := os.Stat(abs); err != nil {
+		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", abs)
+	}
 	w := &Workspace{Root: abs, env: slices.Clone(env)}
 	top, err := w.runGit(abs, "rev-parse", "--show-toplevel")
 	if err == nil {
@@ -61,20 +69,163 @@ func OpenEnv(dir string, diffArgs []string, env []string) (*Workspace, error) {
 		}
 		w.Git = true
 	}
+	return w.WithDiff(diffArgs)
+}
+
+// Root is the workspace root of dir: the top of the git work tree
+// containing it (as git, with env, finds it), else dir itself, symlinks
+// resolved. Every front-end names a review by it, so they all find one.
+func Root(dir string, env []string) (string, error) {
+	w, err := OpenEnv(dir, nil, env)
+	if err != nil {
+		return "", err
+	}
+	return w.Root, nil
+}
+
+// WithDiff is the same workspace showing another diff: diffArgs are `git
+// diff` arguments, nil selects plain file mode, and a lone "--branch" is
+// what the branch changes (BranchArgs). The arguments are tried once, so a
+// typo fails here.
+func (w *Workspace) WithDiff(diffArgs []string) (*Workspace, error) {
+	d := &Workspace{Root: w.Root, Git: w.Git, env: w.env}
 	if diffArgs == nil {
-		return w, nil
+		return d, nil
 	}
 	if !w.Git {
-		return nil, fmt.Errorf("diff mode needs a git repository, but %s is not inside one", abs)
+		return nil, fmt.Errorf("diff mode needs a git repository, but %s is not inside one", w.Root)
 	}
-	w.DiffArgs = slices.Clone(diffArgs)
-	w.includeUntracked = comparesWithWorkTree(diffArgs)
-	// Validate the arguments once up front so a typo fails at startup.
-	if _, err := w.runGit(w.Root, w.diffCommand("--raw")...); err != nil {
+	if slices.Contains(diffArgs, BranchFlag) {
+		if len(diffArgs) != 1 {
+			return nil, errors.New("--branch takes no other diff arguments; use --merge-base BASE to name the base")
+		}
+		base, err := w.detectBaseBranch()
+		if err != nil {
+			return nil, err
+		}
+		diffArgs = []string{"--merge-base", base}
+	}
+	d.DiffArgs = slices.Clone(diffArgs)
+	d.includeUntracked = comparesWithWorkTree(diffArgs)
+	if _, err := d.runGit(d.Root, d.diffCommand("--raw")...); err != nil {
 		return nil, err
 	}
-	return w, nil
+	return d, nil
 }
+
+// BranchFlag, alone, diffs what the branch changes, uncommitted work
+// included: `--merge-base` with the base DetectBaseBranch finds.
+const BranchFlag = "--branch"
+
+// ParseScope checks a scope: a diff whose right side is the work tree, in
+// one of the forms a front-end offers — "--branch" (what the branch
+// changes), a revision X ("HEAD": what is not committed), or
+// "--merge-base X" (from the merge base of X and HEAD). Anything else (a
+// range X..Y, --cached, other flags) is refused with a sentence saying what
+// to write, rather than drawn as something it is not.
+func ParseScope(scope []string) ([]string, error) {
+	const forms = "--branch, HEAD, a revision X, or --merge-base X"
+	revision := func(x string) error {
+		quoted := strconv.Quote(x)
+		switch {
+		case x == "":
+			return errors.New("name a revision to diff against: " + forms)
+		case strings.Contains(x, ".."):
+			return fmt.Errorf("%s is a range, and a scope's right side is always the work tree: write X or --merge-base X", quoted)
+		case strings.HasPrefix(x, "-") || strings.ContainsFunc(x, unicode.IsSpace):
+			return fmt.Errorf("%s is not a revision: a scope is %s", quoted, forms)
+		}
+		return nil
+	}
+	switch {
+	case len(scope) == 1 && scope[0] == BranchFlag:
+		return []string{BranchFlag}, nil
+	case len(scope) == 1:
+		return []string{scope[0]}, revision(scope[0])
+	case len(scope) == 2 && scope[0] == "--merge-base":
+		return []string{"--merge-base", scope[1]}, revision(scope[1])
+	case len(scope) == 0:
+		return nil, errors.New("name a scope: " + forms)
+	}
+	return nil, fmt.Errorf("%s is not a scope: a scope is %s", strconv.Quote(strings.Join(scope, " ")), forms)
+}
+
+// Base is what a diff whose right side is the work tree is taken against:
+// the revision as named (the base --branch found, for it) and the commit.
+type Base struct {
+	Name   string `json:"name"`
+	Commit string `json:"commit"`
+}
+
+// Base names the diff's base when it compares one revision (or the merge
+// base with one, --merge-base X) with the work tree; nil otherwise (file
+// mode, a range, --cached, the index).
+func (w *Workspace) Base() (*Base, error) {
+	if !w.DiffMode() || !w.includeUntracked {
+		return nil, nil
+	}
+	var revisions []string
+	mergeBase := false
+	for _, a := range w.revisionArgs() {
+		switch {
+		case a == "--merge-base":
+			mergeBase = true
+		case !strings.HasPrefix(a, "-"):
+			revisions = append(revisions, a)
+		}
+	}
+	if len(revisions) != 1 {
+		return nil, nil
+	}
+	name := revisions[0]
+	commit, err := w.runGit(w.Root, "rev-parse", "--verify", "--quiet", "--end-of-options", name+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	if mergeBase {
+		if commit, err = w.runGit(w.Root, "merge-base", "HEAD", strings.TrimSpace(string(commit))); err != nil {
+			return nil, err
+		}
+	}
+	return &Base{Name: name, Commit: strings.TrimSpace(string(commit))}, nil
+}
+
+// NormalizeDiffArgs rewrites git diff arguments to a canonical spelling, so
+// that equivalent diffs are one: --staged becomes --cached and a trailing
+// "--" with no paths after it is dropped. nil (file mode) stays nil and any
+// other input stays non-nil.
+func NormalizeDiffArgs(args []string) []string {
+	if args == nil {
+		return nil
+	}
+	out := make([]string, 0, len(args))
+	for i, a := range args {
+		if a == "--" {
+			out = append(out, args[i:]...) // paths follow; keep them verbatim
+			break
+		}
+		if a == "--staged" {
+			a = "--cached"
+		}
+		out = append(out, a)
+	}
+	if len(out) > 0 && out[len(out)-1] == "--" {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// DiffKey is the identity of a diff of root: equal keys are the same diff,
+// with the same reviewed marks.
+func DiffKey(root string, diffArgs []string) string {
+	if diffArgs == nil {
+		return root + "\x00files"
+	}
+	return root + "\x00diff\x00" + strings.Join(NormalizeDiffArgs(diffArgs), "\x00")
+}
+
+// Key is DiffKey of this workspace's diff.
+func (w *Workspace) Key() string { return DiffKey(w.Root, w.DiffArgs) }
 
 // comparesWithWorkTree guesses whether `git diff args` has the work tree as its
 // new side: no --cached/--staged, no range, and at most one revision.
@@ -93,6 +244,9 @@ func comparesWithWorkTree(args []string) bool {
 	return revisions <= 1
 }
 
+// Env is what OpenEnv added to git's environment.
+func (w *Workspace) Env() []string { return slices.Clone(w.env) }
+
 // DiffMode reports whether the workspace compares against a revision.
 func (w *Workspace) DiffMode() bool { return w.DiffArgs != nil }
 
@@ -107,6 +261,12 @@ type Entry struct {
 	// DeletedID. A "reviewed" mark holds while it stays the same, so moving the
 	// old side (a rebase, say) does not invalidate a review.
 	Hash string `json:"hash,omitempty"`
+	// Added and Deleted count the lines the diff adds and deletes (an
+	// untracked file's lines are all added); absent for a binary file.
+	Added   *int `json:"added,omitempty"`
+	Deleted *int `json:"deleted,omitempty"`
+	// Untracked is a file git does not know yet, listed as added (A).
+	Untracked bool `json:"untracked,omitempty"`
 	// committed is set when the new side is a git object, not the work tree.
 	committed bool
 }
@@ -225,6 +385,15 @@ func (w *Workspace) changedFiles() ([]Entry, error) {
 		}
 		entries = append(entries, e)
 	}
+	counts, err := w.numstat()
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		if c, ok := counts[entries[i].Path]; ok {
+			entries[i].Added, entries[i].Deleted = c[0], c[1]
+		}
+	}
 	if w.includeUntracked {
 		untracked, err := w.untracked()
 		if err != nil {
@@ -235,10 +404,54 @@ func (w *Workspace) changedFiles() ([]Entry, error) {
 			if err != nil {
 				return nil, err
 			}
-			entries = append(entries, Entry{Path: p, Status: "A", Hash: blobID(content)})
+			e := Entry{Path: p, Status: "A", Hash: blobID(content), Untracked: true}
+			if !bytes.Contains(content[:min(len(content), 8000)], []byte{0}) {
+				added, deleted := len(SplitLines(string(content))), 0
+				e.Added, e.Deleted = &added, &deleted
+			}
+			entries = append(entries, e)
 		}
 	}
 	return entries, nil
+}
+
+// numstat counts each changed file's added and deleted lines, by its new
+// path; a binary file's counts are nil.
+func (w *Workspace) numstat() (map[string][2]*int, error) {
+	out, err := w.runGit(w.Root, w.diffCommand("--numstat", "-z")...)
+	if err != nil {
+		return nil, err
+	}
+	fields := splitZ(out)
+	counts := map[string][2]*int{}
+	for i := 0; i < len(fields); {
+		// "added\tdeleted\tpath", or for a rename or copy "added\tdeleted\t"
+		// followed by the old and the new path.
+		parts := strings.SplitN(fields[i], "\t", 3)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("unexpected git diff --numstat record %q", fields[i])
+		}
+		p := parts[2]
+		i++
+		if p == "" {
+			if i+1 >= len(fields) {
+				return nil, errors.New("truncated git diff --numstat output")
+			}
+			p = fields[i+1]
+			i += 2
+		}
+		var c [2]*int
+		if parts[0] != "-" {
+			added, err1 := strconv.Atoi(parts[0])
+			deleted, err2 := strconv.Atoi(parts[1])
+			if err1 != nil || err2 != nil {
+				return nil, fmt.Errorf("unexpected git diff --numstat record %q", fields[i-1])
+			}
+			c = [2]*int{&added, &deleted}
+		}
+		counts[p] = c
+	}
+	return counts, nil
 }
 
 func (w *Workspace) untracked() ([]string, error) {
@@ -281,9 +494,17 @@ type View struct {
 	Path    string `json:"path"`
 	Status  string `json:"status,omitempty"`
 	OldPath string `json:"oldPath,omitempty"`
+	// Changed is set when the file is one of the diff's; an unchanged file
+	// (and every file in file mode) is drawn as it is.
+	Changed bool `json:"changed"`
 	// SinceReview is set when Lines compare with the reviewed snapshot rather
 	// than the diff's old side.
 	SinceReview bool `json:"sinceReview,omitempty"`
+	// SinceLines, in the whole diff of a file changed since it was reviewed,
+	// are the new side's numbers (one-based) of the lines changed since.
+	SinceLines []int `json:"sinceLines,omitempty"`
+	// Binary is set for a binary file: Lines is empty.
+	Binary bool `json:"binary,omitempty"`
 	// Notice explains why Lines is empty or incomplete (binary, too large...).
 	Notice string `json:"notice,omitempty"`
 	Lines  []Line `json:"lines"`
@@ -298,7 +519,7 @@ func (w *Workspace) View(p string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	return withVersion(v), nil
+	return WithVersion(v), nil
 }
 
 // Changed finds path among the files of the diff.
@@ -326,10 +547,23 @@ func (w *Workspace) NewContent(e Entry) ([]byte, error) {
 	}
 }
 
+// ReadBlob reads a blob of the repository by its id; for a sha1 id, the
+// content is checked to be that blob's.
+func (w *Workspace) ReadBlob(id string) ([]byte, error) {
+	content, err := w.runGit(w.Root, "cat-file", "blob", id)
+	if err != nil {
+		return nil, fmt.Errorf("the blob %s is not in the repository: %w", id, err)
+	}
+	if len(id) == 40 && blobID(content) != id {
+		return nil, fmt.Errorf("the blob %s read back as another", id)
+	}
+	return content, nil
+}
+
 // SinceView renders a changed file against the snapshot taken when it was
 // reviewed. New line numbers are the file's own, as in every other view.
 func (w *Workspace) SinceView(e Entry, snapshot []byte) (View, error) {
-	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, SinceReview: true, Lines: []Line{}}
+	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Changed: true, SinceReview: true, Lines: []Line{}}
 	current, err := w.NewContent(e)
 	if err != nil {
 		return View{}, err
@@ -352,18 +586,18 @@ func (w *Workspace) SinceView(e Entry, snapshot []byte) (View, error) {
 	}
 	if len(out) > 4*MaxFileSize {
 		v.Notice = "Diff is too large to display."
-		return withVersion(v), nil
+		return WithVersion(v), nil
 	}
 	lines, binary, err := ParseUnified(out)
 	if err != nil {
 		return View{}, fmt.Errorf("%s: %w", e.Path, err)
 	}
 	if binary {
-		v.Notice = "Binary file."
-		return withVersion(v), nil
+		v.Notice, v.Binary = "Binary file.", true
+		return WithVersion(v), nil
 	}
 	v.Lines = lines
-	return withVersion(v), nil
+	return WithVersion(v), nil
 }
 
 // compareFiles runs git diff --no-index, whose exit status 1 means "differ".
@@ -380,7 +614,11 @@ func (w *Workspace) compareFiles(before, after string) ([]byte, error) {
 // DetectBaseBranch finds what a branch is compared against: the default branch
 // of the upstream or origin remote, else a local main or master.
 func DetectBaseBranch(dir string) (string, error) {
-	w := &Workspace{}
+	return (&Workspace{Root: dir}).detectBaseBranch()
+}
+
+func (w *Workspace) detectBaseBranch() (string, error) {
+	dir := w.Root
 	exists := func(ref string) bool {
 		_, err := w.runGit(dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 		return err == nil
@@ -405,9 +643,10 @@ func DetectBaseBranch(dir string) (string, error) {
 	return "", errors.New("could not find a base branch; use --merge-base BASE to name one")
 }
 
-func withVersion(v View) View {
+// WithVersion sets v.Version from everything else in v.
+func WithVersion(v View) View {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%t\x00", v.Path, v.Status, v.OldPath, v.Notice, v.SinceReview)
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%t%t%t\x00%v\x00", v.Path, v.Status, v.OldPath, v.Notice, v.Changed, v.SinceReview, v.Binary, v.SinceLines)
 	for _, l := range v.Lines {
 		fmt.Fprintf(h, "%s%d,%d\x00%s\x00", l.Kind, l.Old, l.New, l.Text)
 	}
@@ -431,7 +670,7 @@ func (w *Workspace) view(p string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	v.Notice = notice
+	v.Notice, v.Binary = notice, notice == binaryNotice
 	for i, t := range lines {
 		v.Lines = append(v.Lines, Line{Kind: " ", Old: i + 1, New: i + 1, Text: t})
 	}
@@ -439,7 +678,7 @@ func (w *Workspace) view(p string) (View, error) {
 }
 
 func (w *Workspace) diffView(e Entry) (View, error) {
-	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Lines: []Line{}}
+	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Changed: true, Lines: []Line{}}
 	if e.Status == "U" {
 		v.Notice = "Unmerged file; resolve the conflict to see its diff."
 		return v, nil
@@ -449,7 +688,7 @@ func (w *Workspace) diffView(e Entry) (View, error) {
 		if err != nil {
 			return View{}, err
 		}
-		v.Notice = notice
+		v.Notice, v.Binary = notice, notice == binaryNotice
 		for i, t := range lines {
 			v.Lines = append(v.Lines, Line{Kind: "+", New: i + 1, Text: t})
 		}
@@ -475,7 +714,7 @@ func (w *Workspace) diffView(e Entry) (View, error) {
 		return View{}, fmt.Errorf("%s: %w", e.Path, err)
 	}
 	if binary {
-		v.Notice = "Binary file."
+		v.Notice, v.Binary = binaryNotice, true
 		return v, nil
 	}
 	if len(lines) == 0 && e.Status != "D" {
@@ -497,6 +736,8 @@ func (w *Workspace) tracked(p string) bool {
 	_, err := w.runGit(w.Root, "ls-files", "--error-unmatch", "--", ":(literal)"+p)
 	return err == nil
 }
+
+const binaryNotice = "Binary file."
 
 // ReadLines returns the lines of a work tree file. When the file cannot be
 // shown as text (missing, binary or too large) it returns no lines and a
@@ -530,7 +771,7 @@ func (w *Workspace) ReadLines(p string) (lines []string, notice string, err erro
 		return nil, "", err
 	}
 	if bytes.IndexByte(content[:min(len(content), 8000)], 0) >= 0 {
-		return nil, "Binary file.", nil
+		return nil, binaryNotice, nil
 	}
 	return SplitLines(string(content)), "", nil
 }

@@ -1,5 +1,6 @@
-// Package review holds the review state (inline comment threads and the
-// overall comment), its validation rules, and its on-disk persistence.
+// Package review is the review: inline comment threads on lines of a
+// workspace's files and the overall comment, the rules they keep, and their
+// on-disk persistence. Nothing here knows about diffs, windows or editors.
 package review
 
 import (

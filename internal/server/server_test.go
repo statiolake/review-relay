@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,11 +33,7 @@ func newTestServer(t *testing.T) (*httptest.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marks, err := OpenMarks(filepath.Join(data, "reviews", "test"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := New(ws, store, prefs, marks, "/path/to/review-relay")
+	s := New(ws, store, prefs, filepath.Join(data, "reviews"), "/path/to/review-relay")
 	ts := httptest.NewUnstartedServer(nil)
 	ts.Start()
 	s.SetAddr(ts.Listener.Addr().String())
@@ -66,13 +61,17 @@ func do(t *testing.T, ts *httptest.Server, method, path, body string, header map
 	return resp.StatusCode, out
 }
 
-func TestGuardRejectsForeignOriginsAndHosts(t *testing.T) {
+func TestGuardRejectsBrowsersAndForeignHosts(t *testing.T) {
 	ts, _ := newTestServer(t)
-	if code, _ := do(t, ts, "GET", "/v1/comments", "", map[string]string{"Origin": "https://evil.example"}); code != 403 {
-		t.Fatalf("foreign origin: %d", code)
+	// No page is served here (the viewer's page talks to its proxy), so
+	// every Origin is foreign, even its own.
+	for _, origin := range []string{"https://evil.example", ts.URL} {
+		if code, _ := do(t, ts, "GET", "/v1/comments", "", map[string]string{"Origin": origin}); code != 403 {
+			t.Fatalf("origin %s: %d", origin, code)
+		}
 	}
-	if code, _ := do(t, ts, "GET", "/v1/comments", "", map[string]string{"Origin": ts.URL}); code != 200 {
-		t.Fatalf("own origin: %d", code)
+	if code, _ := do(t, ts, "GET", "/v1/comments", "", nil); code != 200 {
+		t.Fatalf("no origin: %d", code)
 	}
 	req, _ := http.NewRequest("GET", ts.URL+"/health", nil)
 	req.Host = "attacker.example:80"
@@ -201,18 +200,8 @@ func TestReviewedAndViews(t *testing.T) {
 	if code, _ := do(t, ts, "GET", "/v1/view?path=../../etc/passwd", "", nil); code != 400 {
 		t.Fatalf("escape: %d", code)
 	}
-	resp, _ := http.Get(ts.URL + "/")
-	page, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if !strings.Contains(string(page), "app.js") {
-		t.Fatal("index not served")
-	}
-	for _, asset := range []string{"/app.js", "/style.css", "/icon.svg", "/highlight/highlight.min.js"} {
-		resp, err := http.Get(ts.URL + asset)
-		if err != nil || resp.StatusCode != 200 {
-			t.Fatalf("GET %s: %v %v", asset, resp, err)
-		}
-		resp.Body.Close()
+	if code, _ := do(t, ts, "GET", "/", "", nil); code != 404 {
+		t.Fatalf("a page is served: %d", code)
 	}
 }
 
@@ -244,25 +233,22 @@ func TestChangesSinceReview(t *testing.T) {
 	data := t.TempDir()
 	store, _ := review.Open(filepath.Join(data, "state.json"))
 	prefs, _ := OpenPrefs(filepath.Join(data, "viewer.json"))
-	marksDir := filepath.Join(data, "reviews", "test")
-	marks, err := OpenMarks(marksDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	marksDir := MarksDir(filepath.Join(data, "reviews"), ws.Key())
 	ts := httptest.NewUnstartedServer(nil)
 	ts.Start()
 	defer ts.Close()
-	s := New(ws, store, prefs, marks, "/path/to/review-relay")
+	s := New(ws, store, prefs, filepath.Join(data, "reviews"), "/path/to/review-relay")
 	s.SetAddr(ts.Listener.Addr().String())
 	ts.Config.Handler = s.Handler()
+	const diff = `args=%5B%22HEAD%22%5D` // ["HEAD"]
 
 	hash := func() string {
-		_, out := do(t, ts, "GET", "/v1/files", "", nil)
+		_, out := do(t, ts, "GET", "/v1/files?"+diff, "", nil)
 		return out["files"].([]any)[0].(map[string]any)["hash"].(string)
 	}
 	kinds := func(query string) (string, bool) {
 		t.Helper()
-		code, out := do(t, ts, "GET", "/v1/view?path=a.txt"+query, "", nil)
+		code, out := do(t, ts, "GET", "/v1/view?path=a.txt&"+diff+query, "", nil)
 		if code != 200 {
 			t.Fatalf("view: %d %v", code, out)
 		}
@@ -273,7 +259,7 @@ func TestChangesSinceReview(t *testing.T) {
 		return k, out["sinceReview"] == true
 	}
 	mark := func(h string) int {
-		code, _ := do(t, ts, "PUT", "/v1/reviewed", `{"path":"a.txt","hash":"`+h+`"}`, nil)
+		code, _ := do(t, ts, "PUT", "/v1/reviewed?"+diff, `{"path":"a.txt","hash":"`+h+`"}`, nil)
 		return code
 	}
 
@@ -309,7 +295,7 @@ func TestChangesSinceReview(t *testing.T) {
 		t.Fatalf("reopened %v %v", reopened.All(), err)
 	}
 
-	if code, _ := do(t, ts, "DELETE", "/v1/reviewed", "", nil); code != 200 {
+	if code, _ := do(t, ts, "DELETE", "/v1/reviewed?"+diff, "", nil); code != 200 {
 		t.Fatal(code)
 	}
 	if _, err := os.Stat(marksDir); !os.IsNotExist(err) {

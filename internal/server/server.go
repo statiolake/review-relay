@@ -1,18 +1,25 @@
-// Package server is the review's loopback HTTP server. It serves the page
-// and one API under /v1/ for both its clients, the viewer page and agents
-// (through the CLI). The page is a client like the agents; nothing under
-// /v1/ is only for it.
+// Package server is a review's loopback HTTP server: one API under /v1/ for
+// every client — the front-ends (the viewer's page through its window's
+// proxy, the editors and DevHub through `review-relay attach`) and agents
+// (through the CLI). One server serves a workspace root: its comment
+// threads, and any diff of it a client asks for, with that diff's reviewed
+// marks. It serves no page.
 package server
 
 import (
-	"embed"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"maps"
 	"net"
 	"net/http"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -20,25 +27,26 @@ import (
 	"github.com/statiolake/review-relay/internal/workspace"
 )
 
-//go:embed assets
-var assets embed.FS
-
 const maxRequestBytes = 2 << 20
 
-// Server wires the workspace, the review store and the viewer preferences to
-// HTTP. Construct it with New, then call Listen.
+// Server wires a workspace root, its review store, its diffs' reviewed marks
+// and the viewer preferences to HTTP. Construct it with New, then call
+// Listen.
 type Server struct {
-	ws      *workspace.Workspace
-	store   *review.Store
-	prefs   *Prefs
-	marks   *Marks
-	cliPath string
+	ws       *workspace.Workspace // the root, in file mode; WithDiff per request
+	store    *review.Store
+	prefs    *Prefs
+	marksDir string // each diff's marks in a directory of their own here
+	cliPath  string
 
 	addr string       // host:port once listening
 	http *http.Server // set by Listen
 
 	mu      sync.Mutex
 	clients map[chan event]struct{}
+
+	marksMu sync.Mutex
+	marks   map[string]*Marks // by workspace.DiffKey
 }
 
 type event struct {
@@ -46,9 +54,16 @@ type event struct {
 	data any
 }
 
-// New creates a server. cliPath is the executable agents should run.
-func New(ws *workspace.Workspace, store *review.Store, prefs *Prefs, marks *Marks, cliPath string) *Server {
-	s := &Server{ws: ws, store: store, prefs: prefs, marks: marks, cliPath: cliPath, clients: map[chan event]struct{}{}}
+// New creates the server of ws's root (ws's own diff is ignored: each
+// request names its diff). Each diff's marks are kept under marksDir
+// (MarksDir). cliPath is the executable agents should run.
+func New(ws *workspace.Workspace, store *review.Store, prefs *Prefs, marksDir, cliPath string) *Server {
+	ws, err := ws.WithDiff(nil)
+	if err != nil {
+		panic(err) // file mode runs no git
+	}
+	s := &Server{ws: ws, store: store, prefs: prefs, marksDir: marksDir, cliPath: cliPath,
+		clients: map[chan event]struct{}{}, marks: map[string]*Marks{}}
 	store.Subscribe(func() { s.broadcast(event{name: "state", data: struct{}{}}) })
 	return s
 }
@@ -65,8 +80,8 @@ func (s *Server) Listen() (endpoint string, serve func() error, err error) {
 	return "http://" + s.addr, func() error { return s.http.Serve(ln) }, nil
 }
 
-// Close stops serving and drops every connection, including the page's event
-// stream; serve then returns http.ErrServerClosed.
+// Close stops serving and drops every connection, event streams included;
+// serve then returns http.ErrServerClosed.
 func (s *Server) Close() error {
 	if s.http == nil {
 		return nil
@@ -79,38 +94,38 @@ func (s *Server) Endpoint() string { return "http://" + s.addr }
 
 // Handler routes every request. Tests may call it after setting the address
 // with SetAddr instead of Listen.
+//
+// The endpoints about files take the diff from the query: scope=<JSON array>
+// (a front-end's scope, workspace.ParseScope: ["--branch"], ["HEAD"], ["X"],
+// ["--merge-base","X"]), or args=<JSON array> (any `git diff` arguments, the
+// viewer's; null is file mode); with neither, file mode.
 func (s *Server) Handler() http.Handler {
-	static, err := fs.Sub(assets, "assets")
-	if err != nil {
-		panic(err) // the embedded directory is fixed at build time
-	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /{$}", http.FileServerFS(static))
-	mux.Handle("GET /app.js", http.FileServerFS(static))
-	mux.Handle("GET /style.css", http.FileServerFS(static))
-	mux.Handle("GET /icon.svg", http.FileServerFS(static))
-	mux.Handle("GET /highlight/", http.FileServerFS(static))
-
 	mux.HandleFunc("GET /health", s.handle(func(*http.Request) (int, any, error) {
-		return http.StatusOK, map[string]any{"ok": true, "version": 2, "root": s.ws.Root}, nil
+		return http.StatusOK, map[string]any{"ok": true, "version": 3, "root": s.ws.Root}, nil
 	}))
+	mux.HandleFunc("GET /v1/session", s.handle(s.session))
+
 	mux.HandleFunc("GET /v1/comments", s.handle(s.listComments))
 	mux.HandleFunc("POST /v1/comments", s.handle(s.addComment))
 	mux.HandleFunc("DELETE /v1/comments", s.handle(s.clearComments))
 	mux.HandleFunc("POST /v1/comments/{id}/replies", s.handle(s.replyComment))
 	mux.HandleFunc("PATCH /v1/comments/{id}", s.handle(s.updateComment))
 	mux.HandleFunc("PUT /v1/comments/{id}/resolved", s.handle(s.resolveComment))
+	mux.HandleFunc("PUT /v1/comments/{id}/location", s.handle(s.moveComment))
 	mux.HandleFunc("DELETE /v1/comments/{id}", s.handle(s.removeComment))
-	mux.HandleFunc("POST /v1/navigate", s.handle(s.navigate))
-
-	mux.HandleFunc("GET /v1/session", s.handle(s.session))
-	mux.HandleFunc("GET /v1/files", s.handle(s.files))
-	mux.HandleFunc("GET /v1/view", s.handle(s.view))
+	mux.HandleFunc("POST /v1/import", s.handle(s.importComments))
 	mux.HandleFunc("PUT /v1/overall", s.handle(s.setOverall))
 	mux.HandleFunc("DELETE /v1/review", s.handle(s.marksChange(s.clearReview)))
+	mux.HandleFunc("POST /v1/navigate", s.handle(s.navigate))
+
+	mux.HandleFunc("GET /v1/files", s.handle(s.files))
+	mux.HandleFunc("GET /v1/view", s.handle(s.view))
 	mux.HandleFunc("PUT /v1/reviewed", s.handle(s.marksChange(s.setReviewed)))
 	mux.HandleFunc("DELETE /v1/reviewed", s.handle(s.marksChange(s.clearReviewed)))
+	mux.HandleFunc("POST /v1/reviewed/import", s.handle(s.marksChange(s.importReviewed)))
 	mux.HandleFunc("PUT /v1/layout", s.handle(s.setLayout))
+
 	mux.HandleFunc("GET /v1/instructions", s.handle(s.instructions))
 	mux.HandleFunc("GET /v1/events", s.events)
 	return s.guard(mux)
@@ -120,15 +135,16 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) SetAddr(addr string) { s.addr = addr }
 
 // guard only lets through requests addressed to this server by name (which
-// defeats DNS rebinding) and either from a non-browser client or from the
-// viewer page itself.
+// defeats DNS rebinding) and not from a browser page: no page is served
+// here (the viewer's page talks to its window's proxy), so any Origin is
+// foreign.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != s.addr {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Unexpected Host header."})
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+s.addr {
+		if r.Header.Get("Origin") != "" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Browser-origin requests are not allowed."})
 			return
 		}
@@ -189,7 +205,7 @@ func readJSON(r *http.Request, into any) error {
 	if len(body) > maxRequestBytes {
 		return badRequest(errors.New("request body is too large"))
 	}
-	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(into); err != nil {
 		return badRequest(fmt.Errorf("invalid JSON: %w", err))
@@ -287,6 +303,36 @@ func (s *Server) resolveComment(r *http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"comment": root}, nil
 }
 
+// moveComment puts a thread at a new location without replying: an editor
+// reports where its lines went after an edit.
+func (s *Server) moveComment(r *http.Request) (int, any, error) {
+	var input review.Location
+	if err := readJSON(r, &input); err != nil {
+		return 0, nil, err
+	}
+	root, err := s.store.Move(r.PathValue("id"), input)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"comment": root}, nil
+}
+
+// importComments adds comments exported from another store (the VS Code
+// extension's workspace state, from before it had this core), ids kept.
+func (s *Server) importComments(r *http.Request) (int, any, error) {
+	var input struct {
+		Comments []review.Comment `json:"comments"`
+	}
+	if err := readJSON(r, &input); err != nil {
+		return 0, nil, err
+	}
+	added, err := s.store.Import(input.Comments)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"imported": added}, nil
+}
+
 func (s *Server) removeComment(r *http.Request) (int, any, error) {
 	remaining, err := s.store.Remove(r.PathValue("id"))
 	if err != nil {
@@ -303,7 +349,7 @@ func (s *Server) clearComments(*http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"removed": removed, "remainingComments": 0}, nil
 }
 
-// navigateTarget is what the page scrolls to.
+// navigateTarget is where a front-end goes.
 type navigateTarget struct {
 	Path      string `json:"path"`
 	Line      int    `json:"line"`
@@ -347,61 +393,177 @@ func (s *Server) navigate(r *http.Request) (int, any, error) {
 		return 0, nil, badRequest(fmt.Errorf("navigation range is outside the file (%d lines)", len(lines)))
 	}
 	if !s.broadcast(event{name: "navigate", data: target}) {
-		return 0, nil, httpError{http.StatusServiceUnavailable, errors.New("no viewer window is connected")}
+		return 0, nil, httpError{http.StatusServiceUnavailable, errors.New("no viewer window or editor is connected to this review")}
 	}
 	return http.StatusOK, map[string]any{"navigated": target}, nil
 }
 
-func (s *Server) session(*http.Request) (int, any, error) {
+// diff is the workspace showing the diff r names (see Handler).
+func (s *Server) diff(r *http.Request) (*workspace.Workspace, error) {
+	query := r.URL.Query()
+	scope, hasScope := query["scope"]
+	args, hasArgs := query["args"]
+	var list []string
+	switch {
+	case hasScope && hasArgs:
+		return nil, badRequest(errors.New("give scope or args, not both"))
+	case hasScope:
+		if json.Unmarshal([]byte(scope[0]), &list) != nil || list == nil {
+			return nil, badRequest(errors.New(`scope must be a JSON array of strings, e.g. ["--branch"]`))
+		}
+		parsed, err := workspace.ParseScope(list)
+		if err != nil {
+			return nil, badRequest(err)
+		}
+		list = parsed
+	case hasArgs:
+		if json.Unmarshal([]byte(args[0]), &list) != nil {
+			return nil, badRequest(errors.New("args must be a JSON array of strings, or null for file mode"))
+		}
+	default:
+		return s.ws, nil
+	}
+	d, err := s.ws.WithDiff(list)
+	if err != nil {
+		return nil, badRequest(err)
+	}
+	return d, nil
+}
+
+// MarksDir is where the marks of the diff with key (workspace.DiffKey) are
+// kept, under a server's marksDir.
+func MarksDir(marksDir, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(marksDir, hex.EncodeToString(sum[:8]))
+}
+
+// marksOf opens d's diff's marks, once.
+func (s *Server) marksOf(d *workspace.Workspace) (*Marks, error) {
+	s.marksMu.Lock()
+	defer s.marksMu.Unlock()
+	key := d.Key()
+	if m, ok := s.marks[key]; ok {
+		return m, nil
+	}
+	m, err := OpenMarks(MarksDir(s.marksDir, key))
+	if err != nil {
+		return nil, fmt.Errorf("%w\nmove the file away to forget this diff's reviewed marks", err)
+	}
+	s.marks[key] = m
+	return m, nil
+}
+
+// session describes the review, and the diff the query names.
+func (s *Server) session(r *http.Request) (int, any, error) {
+	d, err := s.diff(r)
+	if err != nil {
+		return 0, nil, err
+	}
 	return http.StatusOK, map[string]any{
 		"root":     s.ws.Root,
-		"diff":     s.ws.DiffMode(),
-		"diffArgs": s.ws.DiffArgs,
+		"diff":     d.DiffMode(),
+		"diffArgs": d.DiffArgs,
 		"layout":   s.prefs.Layout(),
 	}, nil
 }
 
-func (s *Server) files(*http.Request) (int, any, error) {
-	files, err := s.ws.Files()
+// fileEntry is a file of the list with its reviewed mark read against now:
+// "viewed" (its content is the one marked), "changed" (it changed since),
+// or absent (not marked).
+type fileEntry struct {
+	workspace.Entry
+	Viewed string `json:"viewed,omitempty"`
+}
+
+// files lists the diff's files (every file, in file mode) with their marks.
+// reviewed holds every mark of the diff, a file's that has left it too: it
+// counts again when the file comes back. diff names the diff as git runs it
+// (--branch resolved) and its base, or is null in file mode.
+func (s *Server) files(r *http.Request) (int, any, error) {
+	d, err := s.diff(r)
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, map[string]any{"files": files, "reviewed": s.marks.All()}, nil
+	entries, err := d.Files()
+	if err != nil {
+		return 0, nil, err
+	}
+	marks, err := s.marksOf(d)
+	if err != nil {
+		return 0, nil, err
+	}
+	reviewed := marks.All()
+	files := make([]fileEntry, len(entries))
+	for i, e := range entries {
+		files[i] = fileEntry{Entry: e}
+		if id, ok := reviewed[e.Path]; ok && d.DiffMode() {
+			files[i].Viewed = "changed"
+			if id == e.Hash {
+				files[i].Viewed = "viewed"
+			}
+		}
+	}
+	var diff any
+	if d.DiffMode() {
+		base, err := d.Base()
+		if err != nil {
+			return 0, nil, err
+		}
+		diff = map[string]any{"args": d.DiffArgs, "base": base}
+	}
+	return http.StatusOK, map[string]any{"files": files, "reviewed": reviewed, "diff": diff}, nil
 }
 
+// view draws one file of the diff. A file changed since it was reviewed is
+// drawn against its snapshot (sinceReview), unless full is given: then the
+// whole diff, with the lines changed since in sinceLines.
 func (s *Server) view(r *http.Request) (int, any, error) {
+	d, err := s.diff(r)
+	if err != nil {
+		return 0, nil, err
+	}
 	p := r.URL.Query().Get("path")
 	if err := review.ValidatePath(p); err != nil {
 		return 0, nil, err
 	}
-	if r.URL.Query().Get("full") == "" {
-		v, ok, err := s.sinceReview(p)
-		if err != nil {
-			return 0, nil, err
-		}
-		if ok {
-			return http.StatusOK, v, nil
-		}
-	}
-	v, err := s.ws.View(p)
+	since, ok, err := s.sinceReview(d, p)
 	if err != nil {
 		return 0, nil, err
+	}
+	if ok && r.URL.Query().Get("full") == "" {
+		return http.StatusOK, since, nil
+	}
+	v, err := d.View(p)
+	if err != nil {
+		return 0, nil, err
+	}
+	if ok && !since.Binary && !v.Binary {
+		for _, l := range since.Lines {
+			if l.Kind == "+" {
+				v.SinceLines = append(v.SinceLines, l.New)
+			}
+		}
+		v = workspace.WithVersion(v)
 	}
 	return http.StatusOK, v, nil
 }
 
 // sinceReview renders p against its reviewed snapshot if it has one and has
 // changed since.
-func (s *Server) sinceReview(p string) (workspace.View, bool, error) {
-	entry, changed, err := s.ws.Changed(p)
+func (s *Server) sinceReview(d *workspace.Workspace, p string) (workspace.View, bool, error) {
+	entry, changed, err := d.Changed(p)
 	if err != nil || !changed {
 		return workspace.View{}, false, err
 	}
-	id, snapshot, marked, err := s.marks.Snapshot(p)
+	marks, err := s.marksOf(d)
+	if err != nil {
+		return workspace.View{}, false, err
+	}
+	id, snapshot, marked, err := marks.Snapshot(p)
 	if err != nil || !marked || id == entry.Hash {
 		return workspace.View{}, false, err
 	}
-	v, err := s.ws.SinceView(entry, snapshot)
+	v, err := d.SinceView(entry, snapshot)
 	return v, err == nil, err
 }
 
@@ -415,43 +577,169 @@ func (s *Server) setOverall(r *http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{}, s.store.SetOverall(input.Overall)
 }
 
-func (s *Server) clearReview(*http.Request) (int, any, error) {
-	if err := s.marks.ClearAll(); err != nil {
+// clearReview deletes every comment and the overall comment, and the marks
+// of the diff the query names, if any.
+func (s *Server) clearReview(r *http.Request) (int, any, error) {
+	d, err := s.diff(r)
+	if err != nil {
 		return 0, nil, err
+	}
+	if d.DiffMode() {
+		marks, err := s.marksOf(d)
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := marks.ClearAll(); err != nil {
+			return 0, nil, err
+		}
 	}
 	return http.StatusOK, map[string]any{}, s.store.ClearReview()
 }
 
+type markInput struct {
+	Path string `json:"path"`
+	Hash string `json:"hash"` // empty clears the mark
+}
+
+// setReviewed marks files of the diff reviewed with the content the client
+// saw (each file's hash from /v1/files), or clears their marks (an empty
+// hash): {path, hash}, or several as {files: [{path, hash}, ...]} (a
+// folder's files). Either every file is marked or none: a file that is not
+// in the diff is refused, one whose content moved on since is a conflict.
 func (s *Server) setReviewed(r *http.Request) (int, any, error) {
 	var input struct {
-		Path string `json:"path"`
-		Hash string `json:"hash"` // empty clears the mark
+		markInput
+		Files []markInput `json:"files"`
 	}
 	if err := readJSON(r, &input); err != nil {
 		return 0, nil, err
 	}
-	if err := review.ValidatePath(input.Path); err != nil {
-		return 0, nil, err
+	list := input.Files
+	switch {
+	case input.Path != "" && list != nil:
+		return 0, nil, badRequest(errors.New("give path and hash, or files, not both"))
+	case list == nil:
+		list = []markInput{input.markInput}
+	case len(list) == 0:
+		return 0, nil, badRequest(errors.New("no files are given to mark"))
 	}
-	if input.Hash == "" {
-		return http.StatusOK, map[string]any{}, s.marks.Clear(input.Path)
-	}
-	entry, changed, err := s.ws.Changed(input.Path)
+	d, err := s.diff(r)
 	if err != nil {
 		return 0, nil, err
 	}
-	if !changed {
-		return 0, nil, badRequest(fmt.Errorf("%s is not part of this diff", input.Path))
-	}
-	// The snapshot must be what the reviewer saw, not what is there by now.
-	if entry.Hash != input.Hash {
-		return 0, nil, httpError{http.StatusConflict, fmt.Errorf("%s changed while marking it reviewed; look at it again", input.Path)}
-	}
-	content, err := s.ws.NewContent(entry)
+	marks, err := s.marksOf(d)
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, map[string]any{}, s.marks.Set(input.Path, entry.Hash, content)
+	var entries []workspace.Entry
+	if d.DiffMode() {
+		if entries, err = d.Files(); err != nil {
+			return 0, nil, err
+		}
+	}
+	set := map[string]Snapshot{}
+	var clear []string
+	for _, in := range list {
+		if err := review.ValidatePath(in.Path); err != nil {
+			return 0, nil, err
+		}
+		if in.Hash == "" {
+			clear = append(clear, in.Path)
+			continue
+		}
+		i := slices.IndexFunc(entries, func(e workspace.Entry) bool { return e.Path == in.Path })
+		if i < 0 {
+			return 0, nil, badRequest(fmt.Errorf("%s is not part of this diff", in.Path))
+		}
+		// The snapshot must be what the reviewer saw, not what is there by now.
+		if entries[i].Hash != in.Hash {
+			return 0, nil, httpError{http.StatusConflict, fmt.Errorf("%s changed while marking it reviewed; look at it again", in.Path)}
+		}
+		content, err := d.NewContent(entries[i])
+		if err != nil {
+			return 0, nil, err
+		}
+		set[in.Path] = Snapshot{ID: entries[i].Hash, Content: content}
+	}
+	if err := marks.SetMany(set); err != nil {
+		return 0, nil, err
+	}
+	for _, p := range clear {
+		if err := marks.Clear(p); err != nil {
+			return 0, nil, err
+		}
+	}
+	return http.StatusOK, map[string]any{}, nil
+}
+
+// clearReviewed forgets every mark of the diff the query names.
+func (s *Server) clearReviewed(r *http.Request) (int, any, error) {
+	d, err := s.diff(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	marks, err := s.marksOf(d)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{}, marks.ClearAll()
+}
+
+var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// importReviewed takes marks made elsewhere into the diff the query names:
+// {marks: {path: id}}, id a git blob id of the repository (the snapshot
+// as it was marked; its content is copied now, so the blob may go after)
+// or "-" / "deleted" for a file marked as deleted. A file need not be in
+// the diff (a mark is kept for a file that left it). An id git does not
+// have is skipped and said; the others are imported.
+func (s *Server) importReviewed(r *http.Request) (int, any, error) {
+	var input struct {
+		Marks map[string]string `json:"marks"`
+	}
+	if err := readJSON(r, &input); err != nil {
+		return 0, nil, err
+	}
+	d, err := s.diff(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !d.DiffMode() {
+		return 0, nil, badRequest(errors.New("marks belong to a diff: give scope or args"))
+	}
+	marks, err := s.marksOf(d)
+	if err != nil {
+		return 0, nil, err
+	}
+	type skip struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	}
+	skipped := []skip{}
+	set := map[string]Snapshot{}
+	for _, p := range slices.Sorted(maps.Keys(input.Marks)) {
+		id := input.Marks[p]
+		if err := review.ValidatePath(p); err != nil {
+			return 0, nil, err
+		}
+		switch {
+		case id == "-" || id == workspace.DeletedID:
+			set[p] = Snapshot{ID: workspace.DeletedID}
+		case !objectID.MatchString(id):
+			return 0, nil, badRequest(fmt.Errorf("%s: %q is not a git object id", p, id))
+		default:
+			content, err := d.ReadBlob(id)
+			if err != nil {
+				skipped = append(skipped, skip{p, err.Error()})
+				continue
+			}
+			set[p] = Snapshot{ID: id, Content: content}
+		}
+	}
+	if err := marks.SetMany(set); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, map[string]any{"imported": len(set), "skipped": skipped}, nil
 }
 
 // marksChange announces a change of the reviewed marks once fn made it, as
@@ -464,10 +752,6 @@ func (s *Server) marksChange(fn func(*http.Request) (int, any, error)) func(*htt
 		}
 		return status, value, err
 	}
-}
-
-func (s *Server) clearReviewed(*http.Request) (int, any, error) {
-	return http.StatusOK, map[string]any{}, s.marks.ClearAll()
 }
 
 func (s *Server) setLayout(r *http.Request) (int, any, error) {
@@ -520,7 +804,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// broadcast sends ev to every connected page and reports whether any was.
+// broadcast sends ev to every connected client and reports whether any was.
 func (s *Server) broadcast(ev event) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -528,8 +812,8 @@ func (s *Server) broadcast(ev event) bool {
 		select {
 		case ch <- ev:
 		default:
-			// The page is far behind; it refetches state on any event, so
-			// dropping one only matters for navigation, which is user-visible.
+			// The client is far behind; it reads the review again on any
+			// event, so dropping one only matters for navigation.
 		}
 	}
 	return len(s.clients) > 0

@@ -1,5 +1,5 @@
-// Package cli implements the agent-facing commands, which talk to a running
-// viewer over its loopback HTTP API.
+// Package cli implements the agent-facing commands, which talk to the running
+// review of a workspace over its loopback HTTP API.
 package cli
 
 import (
@@ -22,10 +22,11 @@ import (
 var Commands = []string{"health", "comments", "navigate", "completion"}
 
 // Usage describes the agent commands.
-const Usage = `Agent commands (talk to the running viewer):
+const Usage = `Agent commands (talk to the running review):
   review-relay [--workspace PATH | --endpoint URL] COMMAND
 
-  The viewer is found from PATH (default: the current directory).
+  The review is found from PATH (default: the current directory): the one
+  whose workspace root is the deepest containing it.
   --endpoint or REVIEW_RELAY_ENDPOINT skips discovery.
 
   health

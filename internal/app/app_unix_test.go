@@ -153,9 +153,11 @@ func TestOpenAndFocus(t *testing.T) {
 	if res.Focused || !strings.Contains(res.Title, "git diff --staged") || !strings.HasPrefix(res.URL, "http://127.0.0.1:") {
 		t.Fatalf("first open: %#v", res)
 	}
-	// Agents find the review exactly as they find a standalone viewer.
-	if endpoint, _, err := session.Find(filepath.Join(repo)); err != nil || endpoint+"/" != res.URL {
-		t.Fatalf("session.Find = %q, %v", endpoint, err)
+	// Agents find the review the window runs (the window's page talks to
+	// its own proxy of it).
+	canonical, _ := filepath.EvalSymlinks(repo)
+	if endpoint, root, err := session.Find(repo); err != nil || root != canonical || endpoint+"/" == res.URL {
+		t.Fatalf("session.Find = %q %q, %v", endpoint, root, err)
 	}
 
 	// Same review, spelled differently, from a subdirectory: focus.
