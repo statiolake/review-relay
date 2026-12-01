@@ -63,30 +63,15 @@ jobs:
       - run: npm run check
       - run: npm test
 
-  # DevHub's extension: its typecheck, the purity test and the machine
-  # part against the core on real repositories. @devhub/api comes from
-  # statiolake/devhub, a private repository: DEVHUB_API_TOKEN reads it.
+  # DevHub's extension: its bundle, built with esbuild alone
+  # (scripts/devhub-bundle.sh). `tsc` and the tests need the real
+  # @devhub/api, a private git dependency, and run locally only
+  # (devhub/README.md).
   devhub:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: devhub
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: corepack enable
-      - name: Read statiolake/devhub
-        env:
-          TOKEN: ${{ secrets.DEVHUB_API_TOKEN }}
-        run: |
-          test -n "$TOKEN" || { echo "DEVHUB_API_TOKEN is not set: @devhub/api cannot be fetched" >&2; exit 1; }
-          git config --global url."https://x-access-token:$TOKEN@github.com/".insteadOf "https://github.com/"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
-      - run: pnpm test
-      - run: pnpm run build
+      - run: scripts/devhub-bundle.sh

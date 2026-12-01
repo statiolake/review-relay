@@ -18,7 +18,8 @@ const part: PartModule = {
       // A Workspace whose page is closed has nothing to draw it on.
       await pages.get(changed.workspace)?.changed(changed);
     });
-    // `:Review file`: the review of the Editor's current file at its cursor.
+    // The palette's "Review: Open Current File" (manifest `command.palette`): the
+    // review of the Editor's current file at its cursor (`ui.active`).
     ctx.commands.register("file", async () => {
       const active = await ctx.ui.active();
       if (active === undefined) {

@@ -1,7 +1,7 @@
 /**
  * Two-way navigation with the Editor (`editor-extensions.md`, "Two-way
  * navigation with the Editor"): the pure parts. The page's use of them is
- * `review.ts`; the part's registration (`:Review file`, file links) is
+ * `review.ts`; the part's registration (the palette's Open Current File, file links) is
  * `index.ts`.
  */
 import type { ViewPos } from "@devhub/api";

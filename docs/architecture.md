@@ -208,7 +208,7 @@ else.
   `nvim/`, else of this checkout (`scripts/build-bins.sh host`), else
   `cmd` in `setup()`.
 - **DevHub** (`devhub/`): built with pnpm against `@devhub/api`, taken
-  from statiolake/devhub at a commit (`devhub/package.json`). Its
+  from statiolake/devhub at a commit (`devhub/package.json`; the release bundle is esbuild alone, `scripts/devhub-bundle.sh`, with no token). Its
   `machine` part (`devhub/src/machine/`) runs where the Workspace's files
   are: it starts `bin/<os>-<arch>/review-relay attach` from the
   extension's directory as a child of its own (`core.ts`), and answers the

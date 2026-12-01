@@ -147,7 +147,7 @@ export class ReviewPage {
 
   /**
    * The review of the Editor's current file at its cursor's line
-   * (`:Review file`; and a show of the page after the Editor's cursor moved,
+   * (the palette's "Review: Open Current File"; and a show of the page after the Editor's cursor moved,
    * which is how `Cmd+Q Cmd+R` and `:Review` from the Editor arrive: the
    * page cannot tell which surface the person came from). `force` takes
    * the place even when it is the one last taken.

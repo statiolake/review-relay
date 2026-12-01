@@ -6,7 +6,7 @@
 #                                     core for darwin and linux; only once
 #                                     devhub/manifest.json exists
 #   SHA256SUMS                        over all of them
-# Needs Go, Node (npm, and pnpm for devhub/) and jq.
+# Needs Go, Node (npm) and jq.
 set -eu
 cd "$(dirname "$0")/.."
 out=${1:-release}
