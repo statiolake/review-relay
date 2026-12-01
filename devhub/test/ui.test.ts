@@ -10,7 +10,7 @@ import type {
   ReviewState,
   ViewAnswer,
 } from "../src/machine/protocol.js";
-import { render } from "../src/ui/render.js";
+import { render, VIEW_ACTIONS } from "../src/ui/render.js";
 import { ReviewPage } from "../src/ui/review.js";
 import { treeModel } from "@devhub/api/std/pages";
 
@@ -62,6 +62,8 @@ async function shown(options: { files?: FilesAnswer; agent?: boolean; state?: Pa
   const revealed: (RevealTarget | undefined)[] = [];
   const badges: (number | string | undefined)[] = [];
   const failures: string[] = [];
+  const opened: { file: string; line: number }[] = [];
+  const editor: { at?: { file: string; line: number }; modified: boolean } = { modified: false };
   let state: ReviewState = { ...STATE, ...options.state };
   let files = options.files ?? filesOf(file("a.ts"));
   const handlers: Record<string, (...args: never[]) => void> = {};
@@ -119,6 +121,12 @@ async function shown(options: { files?: FilesAnswer; agent?: boolean; state?: Pa
         return "clear";
       },
       texts: () => TEXTS,
+      active: async () =>
+        editor.at === undefined ? undefined : { workspace: "w1", ...editor.at },
+      modified: async () => editor.modified,
+      openEditor: async (file, line) => {
+        opened.push({ file, line });
+      },
       log: { info: () => undefined, error: (text) => failures.push(text) },
     },
     "/work",
@@ -146,10 +154,16 @@ async function shown(options: { files?: FilesAnswer; agent?: boolean; state?: Pa
     tree,
     node,
     revealed,
+    opened,
+    editor,
     badges,
     failures,
     handlers,
     review,
+    notices: () => {
+      const one = node("notice");
+      return one !== undefined && "text" in one ? one.text : "";
+    },
     state: () => state,
     setFiles: (next: FilesAnswer) => {
       files = next;
@@ -375,6 +389,61 @@ describe("the review page", () => {
       t.setFiles(filesOf());
       await t.act("reread", { node: "bar" });
       expect(t.node("file")).toMatchObject({ type: "empty", message: "変更はありません。" });
+    });
+  });
+
+  describe("navigation with the Editor", () => {
+    it("e in the file opens the Editor at the cursor's line, on a deleted line the next one that exists", async () => {
+      const t = await shown();
+      await t.act("editor", { node: "file", view: { cursor: t.pos(2, 2) } });
+      expect(t.opened).toEqual([{ file: "/work/a.ts", line: 2 }]);
+      await t.act("editor", { node: "file", view: { cursor: { line: 2, column: 1, old: 2 } } });
+      expect(t.opened.at(-1)).toEqual({ file: "/work/a.ts", line: 2 });
+      expect(VIEW_ACTIONS).toContainEqual(expect.objectContaining({ name: "editor", key: "e", overrides: ["e"] }));
+    });
+
+    it("e on a file row opens the Editor at its first change", async () => {
+      const t = await shown();
+      await t.act("editor", { node: "files", row: "a.ts" });
+      expect(t.opened).toEqual([{ file: "/work/a.ts", line: 2 }]);
+    });
+
+    it("shows the review of the Editor's file at its line when the cursor moved, and not again for the same place", async () => {
+      const t = await shown();
+      t.editor.at = { file: "/work/b.ts", line: 7 };
+      await t.review.show();
+      expect(t.revealed.at(-1)).toEqual({ node: "file", line: 7, side: "new" });
+      const before = t.revealed.length;
+      await t.review.show();
+      expect(t.revealed.length).toBe(before);
+      await t.review.followEditor(true);
+      expect(t.revealed.length).toBe(before + 1);
+    });
+
+    it("keeps the review's place after e: the Editor's own cursor is not taken back", async () => {
+      const t = await shown();
+      await t.act("editor", { node: "file", view: { cursor: t.pos(2, 2) } });
+      t.editor.at = { file: "/work/a.ts", line: 2 };
+      const before = t.revealed.length;
+      await t.review.show();
+      expect(t.revealed.length).toBe(before);
+    });
+
+    it("says an unsaved buffer is not what the review reads, and a file outside the folder", async () => {
+      const t = await shown();
+      t.editor.at = { file: "/work/a.ts", line: 1 };
+      t.editor.modified = true;
+      await t.review.followEditor(true);
+      expect(t.notices()).toContain("未保存");
+      t.editor.at = { file: "/elsewhere/x.ts", line: 1 };
+      await t.review.followEditor(true);
+      expect(t.notices()).toContain("外です");
+    });
+
+    it("opens a file link in the review at its line", async () => {
+      const t = await shown();
+      await t.review.openAt("a.ts", 3);
+      expect(t.revealed.at(-1)).toEqual({ node: "file", line: 3, side: "new" });
     });
   });
 

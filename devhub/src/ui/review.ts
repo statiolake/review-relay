@@ -28,6 +28,7 @@ import {
   type Range,
   type Texts,
 } from "./lines.js";
+import { absoluteIn, firstChangeLine, fileLine, relativeTo, type EditorAt } from "./navigate.js";
 import { FILE_NODE, LIST_NODE, render } from "./render.js";
 
 /** What the page reaches outside itself; the part's context in `index.ts`, fakes in the tests. */
@@ -42,6 +43,12 @@ export interface ReviewIo {
     answers: readonly { readonly id: string; readonly label: string }[],
   ): Promise<string | undefined>;
   texts(): Texts;
+  /** The Editor's current window (`ui.active()`), if it has one. */
+  active(): Promise<EditorAt | undefined>;
+  /** Whether the Editor holds `file` with changes not on the disk. */
+  modified(file: string): Promise<boolean>;
+  /** The file in the Workspace's Editor at `line`, its tab shown beside the same Agent. */
+  openEditor(file: string, line: number): Promise<void>;
   readonly log: Log;
 }
 
@@ -96,6 +103,8 @@ export class ReviewPage {
   #submitting: string | undefined;
   #agent: { readonly id: string; readonly name: string } | undefined;
   #shown = false;
+  /** The Editor's place last taken or given (`file:line`): a show with the same one leaves the review where it is. */
+  #editorSeen: string | undefined;
   #loading: Promise<ReviewState> | undefined;
   /** 指定 chosen with no revision written yet: the field is shown, the scope unchanged. */
   #pendingRevision = false;
@@ -110,6 +119,7 @@ export class ReviewPage {
       actions: [
         { name: "viewed", label: "確認済み", key: "<Space>" },
         { name: "viewedNext", label: "確認して次へ", key: "x" },
+        { name: "editor", label: "エディタで開く", key: "e" },
       ],
     });
     page.onAction((name, item) => {
@@ -132,6 +142,41 @@ export class ReviewPage {
     this.#draw();
     if (!this.#shown) return;
     await this.#io.machine(MACHINE.follow, state.scope as unknown as Json);
+    await this.followEditor(false);
+  }
+
+  /**
+   * The review of the Editor's current file at its cursor's line
+   * (`:Review file`; and a show of the page after the Editor's cursor moved,
+   * which is how `Cmd+Q Cmd+R` and `:Review` from the Editor arrive: the
+   * page cannot tell which surface the person came from). `force` takes
+   * the place even when it is the one last taken.
+   */
+  async followEditor(force: boolean): Promise<void> {
+    const at = await this.#io.active();
+    if (at === undefined) {
+      if (force) this.#say("エディタで開いているファイルがありません。");
+      return;
+    }
+    const key = `${at.file}:${String(at.line)}`;
+    if (!force && key === this.#editorSeen) return;
+    this.#editorSeen = key;
+    const path = relativeTo(this.#root, at.file);
+    if (path === undefined) {
+      this.#say(`${at.file} はこのワークスペースの外です。`);
+      return;
+    }
+    await this.openAt(path, at.line);
+    if (await this.#io.modified(at.file)) {
+      this.#say("エディタで未保存の変更があります。レビューはディスクの内容です。");
+    }
+  }
+
+  /** `path` in the review at its `line` (the new side's number), as a file link does. */
+  async openAt(path: string, line: number): Promise<void> {
+    await this.#stateRead();
+    await this.#open(path, false);
+    this.#page.reveal({ node: FILE_NODE, line, side: "new" });
   }
 
   async hide(): Promise<void> {
@@ -329,6 +374,9 @@ export class ReviewPage {
       case "activate":
         if (item.row !== undefined) await this.#open(item.row, true);
         return;
+      case "editor":
+        await this.#editor(item);
+        return;
       case "viewed":
         await this.#viewed(this.#target(item), false);
         return;
@@ -424,6 +472,40 @@ export class ReviewPage {
       default:
         throw new Error(`the review page has no action "${name}"`);
     }
+  }
+
+  /** Shows the page (its tab), as the person asking for it does. */
+  reveal(): void {
+    this.#page.reveal();
+  }
+
+  /** `e`: a file row's first change, else the cursor's line of the file shown, in the Editor. */
+  async #editor(item: ActionItem): Promise<void> {
+    const state = this.#state!;
+    let path: string;
+    let line: number;
+    if (item.node === LIST_NODE) {
+      if (item.row === undefined || item.row.endsWith("/")) {
+        this.#say("ファイルを選んでください。");
+        return;
+      }
+      path = item.row;
+      const view = (await this.#io.machine<Json>(
+        MACHINE.view,
+        state.scope as unknown as Json,
+        path,
+        true,
+      )) as unknown as ViewAnswer;
+      line = view.changed ? firstChangeLine(view.lines) : 1;
+    } else {
+      const shown = this.#view;
+      if (shown === undefined || item.view === undefined || shown.binary === true) return;
+      path = shown.path;
+      line = fileLine(shown.lines, item.view.cursor, !shown.changed);
+    }
+    const file = absoluteIn(this.#root, path);
+    this.#editorSeen = `${file}:${String(line)}`;
+    await this.#io.openEditor(file, line);
   }
 
   /** The row an action is on, else the file shown. */

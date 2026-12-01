@@ -7,6 +7,7 @@
 import type { ExtensionContext, Json, PartModule } from "@devhub/api";
 import { MACHINE, UI, type Changed } from "../machine/protocol.js";
 import type { Texts } from "./lines.js";
+import { relativeTo, type EditorAt } from "./navigate.js";
 import { ReviewPage } from "./review.js";
 
 const part: PartModule = {
@@ -16,6 +17,30 @@ const part: PartModule = {
       const changed = value as unknown as Changed;
       // A Workspace whose page is closed has nothing to draw it on.
       await pages.get(changed.workspace)?.changed(changed);
+    });
+    // `:Review file`: the review of the Editor's current file at its cursor.
+    ctx.commands.register("file", async () => {
+      const active = await ctx.ui.active();
+      if (active === undefined) {
+        ctx.ui.notify("warning", "エディタで開いているファイルがありません。");
+        return;
+      }
+      const review = pages.get(active.workspace.id);
+      if (review === undefined) {
+        ctx.ui.notify("warning", "このワークスペースのレビューのページが開いていません。");
+        return;
+      }
+      await review.followEditor(true);
+      review.reveal();
+    });
+    // A file link beside an Agent: in the review, at its line.
+    ctx.links.handleFile(async (workspace, file, line) => {
+      const review = pages.get(workspace.id);
+      const path = relativeTo(workspace.folder, file);
+      if (review === undefined || path === undefined) return false;
+      await review.openAt(path, line ?? 1);
+      review.reveal();
+      return true;
     });
     ctx.pages.onOpen((page, workspace) => {
       const machine = ctx.part("machine", { workspace: workspace.id });
@@ -32,6 +57,25 @@ const part: PartModule = {
             review_submitted: ctx.settings.get<string>("review_submitted"),
             review_question: ctx.settings.get<string>("review_question"),
           }),
+          active: async (): Promise<EditorAt | undefined> => {
+            const active = await ctx.ui.active();
+            return active === undefined || active.workspace.id !== workspace.id
+              ? undefined
+              : {
+                  workspace: workspace.id,
+                  file: active.file,
+                  line: active.selections[0]?.startLineNumber ?? 1,
+                };
+          },
+          modified: async (file) =>
+            (await (await ctx.workspaces.get(workspace.id)).editor.documents()).some(
+              (one) => one.file === file && one.modified,
+            ),
+          openEditor: async (file, line) =>
+            (await ctx.workspaces.get(workspace.id)).editor.open(file, {
+              at: { lineNumber: line, column: 1 },
+              reveal: true,
+            }),
           log: ctx.log,
         },
         workspace.folder,

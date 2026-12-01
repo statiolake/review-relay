@@ -6,6 +6,9 @@
   "activation": [
     "page"
   ],
+  "command": {
+    "ex": "Review"
+  },
   "page": {
     "title": "レビュー",
     "icon": "diff",
@@ -21,7 +24,9 @@
         "clipboard.write",
         "links",
         "agents.send",
-        "editor.write"
+        "editor.read",
+        "editor.write",
+        "workspaces"
       ]
     },
     "machine": {

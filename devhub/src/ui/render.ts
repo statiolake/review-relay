@@ -14,9 +14,10 @@ export const FILE_NODE = "file";
 
 /**
  * The keys in the file: `editor-extensions.md` decision 12's map over
- * read-only Vim (`e`, open in the Editor, is RV3's).
+ * read-only Vim.
  */
 export const VIEW_ACTIONS: readonly Action[] = [
+  { name: "editor", label: "エディタで開く", key: "e", overrides: ["e"] },
   { name: "comment", label: "コメント", key: "c" },
   { name: "question", label: "質問", key: "?", overrides: ["?"] },
   { name: "viewed", label: "確認済み", key: "<Space>", overrides: ["<Space>"] },
