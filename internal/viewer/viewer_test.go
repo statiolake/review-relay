@@ -164,3 +164,46 @@ func TestTheProxyGuardsAndPassesNoOrigin(t *testing.T) {
 		}
 	}
 }
+
+// The page's live refresh: the review's events reach it through the proxy.
+func TestEventsReachThePageThroughTheProxy(t *testing.T) {
+	dir := repo(t)
+	ws, _ := workspace.Open(dir, nil)
+	f, err := Open(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	resp, err := http.Get(f.URL() + "v1/events")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("events: %v %v", resp, err)
+	}
+	defer resp.Body.Close()
+	lines := make(chan string, 16)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := resp.Body.Read(buf)
+			if n > 0 {
+				lines <- string(buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	nav, err := http.Post(f.Endpoint()+"/v1/navigate", "application/json", strings.NewReader(`{"path":"a.txt","line":1}`))
+	if err != nil || nav.StatusCode != 200 {
+		t.Fatalf("navigate: %v %v", nav, err)
+	}
+	nav.Body.Close()
+	deadline := time.After(5 * time.Second)
+	for got := ""; !strings.Contains(got, "event: navigate"); {
+		select {
+		case l := <-lines:
+			got += l
+		case <-deadline:
+			t.Fatalf("no navigate event through the proxy: %q", got)
+		}
+	}
+}
