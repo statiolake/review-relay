@@ -1,10 +1,12 @@
 #!/bin/sh
-# The Neovim frontend against the real review-relay: the one the plugin
-# ships in bin/ (`npm run build:cli` rebuilds it from source): nvim --headless, a fresh git repository, its own sessions
-# and stored reviews. NVIM=path/to/nvim picks the Neovim (default: nvim).
+# The Neovim front-end against the real review-relay, built from this
+# checkout into bin/ (scripts/build-bins.sh host): nvim --headless, a fresh
+# git repository, its own sessions and stored reviews. NVIM=path/to/nvim
+# picks the Neovim (default: nvim).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+root=$(cd "$here/.." && pwd)
+"$root/../scripts/build-bins.sh" host
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 mkdir -p "$sandbox/tmp" "$sandbox/repo"

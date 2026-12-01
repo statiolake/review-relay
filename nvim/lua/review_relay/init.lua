@@ -102,8 +102,9 @@ end
 M.platforms = { 'darwin-amd64', 'darwin-arm64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64' }
 
 --- The executable to run: config.cmd, else bin/<os>-<arch>/review-relay of
---- this plugin, committed for every platform (nothing is built or
---- downloaded). nil and why when there is none for this platform.
+--- this plugin's directory (nvim/), else of the review-relay checkout it is
+--- in (scripts/build-bins.sh builds it there; nothing is downloaded). nil
+--- and why when there is none for this platform.
 function M.executable()
   if M.config.cmd then
     return M.config.cmd
@@ -123,7 +124,13 @@ function M.executable()
   local name = os_name == 'windows' and 'review-relay.exe' or 'review-relay'
   local path = table.concat({ plugin_root(), 'bin', platform, name }, '/')
   if vim.fn.filereadable(path) == 0 then
-    return nil, ('review-relay: %s is missing; the plugin\'s directory is incomplete (reinstall or copy it again)'):format(path)
+    path = table.concat({ vim.fn.fnamemodify(plugin_root(), ':h'), 'bin', platform, name }, '/')
+  end
+  if vim.fn.filereadable(path) == 0 then
+    return nil,
+      ('review-relay: no core at %s; build it with scripts/build-bins.sh host in the review-relay checkout, or set cmd in setup()'):format(
+        path
+      )
   end
   if os_name ~= 'windows' and vim.fn.executable(path) == 0 then
     -- A copy that dropped the mode bits (an archive, a file sync).

@@ -2,9 +2,9 @@
 
 Review Relay turns editor comments into a live review channel between you and local coding agents — in VS Code, and in Neovim (with DevHub's GUI when it draws Neovim).
 
-The review is kept by Review Relay's core, a small native binary bundled with the extension and the plugin (no Go or Node needed to use them): one server per workspace keeps, validates and stores the threads and tells every client of a change — this extension, the Neovim plugin below, and agents through its CLI. Both editors are thin frontends of it; see [docs/architecture.md](docs/architecture.md) for why.
+The review is kept by Review Relay's core, a small native binary bundled with the extension (no Go or Node needed to use it): one server per workspace keeps, validates and stores the threads and tells every client of a change — this extension, the standalone [review-relay](https://github.com/statiolake/review-relay) viewer, the Neovim plugin, DevHub, and agents through its CLI. They are all thin front-ends of it, in one repository; see [docs/architecture.md](https://github.com/statiolake/review-relay/blob/main/docs/architecture.md) for why. A viewer window and VS Code open on the same workspace share its threads.
 
-Review Relay is comments only. Diffs are [Incremental Diff](https://github.com/statiolake/vscode-incremental-diff)'s job, and a diff that shows a file of the work tree shows its threads too. The standalone [review-relay](https://github.com/statiolake/review-relay) viewer is a separate product with its own reviews.
+In VS Code, Review Relay is comments only. Diffs are [Incremental Diff](https://github.com/statiolake/vscode-incremental-diff)'s job, and a diff that shows a file of the work tree shows its threads too.
 
 Add comments to code with VS Code's native comment UI. Agents can read them, reply in the same threads, add their own comments, and navigate your editor through a loopback-only API and bundled CLI. For agents running in containers or without local access, copy the review as Markdown instead.
 
@@ -65,13 +65,13 @@ If an agent cannot access the host loopback interface or filesystem, use **Copy 
 - Document URIs are parsed with VS Code-compatible semantics.
 - No review data is sent to an external service by this extension.
 
-Reviews are stored outside the workspace, in `<user config dir>/vscode-review-relay/workspaces/<hash>/state.json`. A review kept in VS Code's workspace state by an earlier version is moved there once, ids kept; comments on files outside the workspace folders are dropped (and counted). A review the editors kept in standalone review-relay's directory (`<user config dir>/review-relay/workspaces/<hash>/`, during the unreleased 0.5 development) is copied over the first time the workspace is opened. If the stored review is corrupted, Review Relay refuses to open it and names the file to move away.
+Reviews are stored outside the workspace, in `<user config dir>/review-relay/workspaces/<hash>/state.json`, the review every front-end of the workspace shares. A review kept in VS Code's workspace state by an earlier version is moved there once, ids kept; comments on files outside the workspace folders are dropped (and counted). A review 0.5 kept in `<user config dir>/vscode-review-relay/workspaces/<hash>/state.json` is taken in the first time the workspace is opened (and left where it was). If the stored review is corrupted, Review Relay refuses to open it and names the file to move away.
 
 Each file workspace folder is one review; comments belong to files inside the folders (not untitled documents or other schemes), and the overall comment is the first folder's.
 
 ## CLI and API
 
-The bundled CLI is the core's `review-relay` executable (`bin/<os>-<arch>/` in the extension or the plugin; not the standalone viewer of the same name). The copied Agent Instructions are the recommended reference because they include its path. The commands are:
+The bundled CLI is the core's `review-relay` executable (`bin/<os>-<arch>/` in the extension; the standalone viewer's binary is the same program, with a window). The copied Agent Instructions are the recommended reference because they include its path. The commands are:
 
 ```text
 review-relay comments list [--path PATH] [--unresolved]
@@ -87,57 +87,20 @@ review-relay health
 review-relay serve [--workspace PATH]
 ```
 
-Paths are relative to the workspace root and line numbers are zero-based. A reply moves the whole thread to its location and reopens it. `navigate` shows the comment or location in every editor that has the review open. `serve` runs a review with no editor, until interrupted. The HTTP API (`/health` and `/v1/…`) listens only on `127.0.0.1` and refuses browser origins and foreign `Host` headers; the instructions list it, and [docs/architecture.md](docs/architecture.md) lists everything the editors use. (Up to 0.4 the commands took `--uri`; they take `--path` now.)
+Paths are relative to the workspace root and line numbers are zero-based. A reply moves the whole thread to its location and reopens it. `navigate` shows the comment or location in every editor that has the review open. `serve` runs a review with no editor, until interrupted. The HTTP API (`/health` and `/v1/…`) listens only on `127.0.0.1` and refuses browser origins and foreign `Host` headers; the instructions list it, and [docs/architecture.md](https://github.com/statiolake/review-relay/blob/main/docs/architecture.md) lists everything the front-ends use. (Up to 0.4 the commands took `--uri`; they take `--path` now.)
 
 ## Neovim
 
-The same repository is a Neovim plugin: `lua/review_relay` and `plugin/review_relay.lua`, over the same core. With [lazy.nvim](https://github.com/folke/lazy.nvim):
-
-```lua
-{
-  'statiolake/vscode-review-relay',
-  cmd = 'ReviewRelay',
-  event = 'VeryLazy', -- join a review already running for the directory
-  keys = {
-    { '<Leader>R', '<cmd>ReviewRelay<CR>', desc = 'Review Relay: panel' },
-    { '<Leader>rc', ':ReviewRelay comment<CR>', mode = { 'n', 'x' }, desc = 'Review Relay: comment' },
-  },
-  -- opts = { ... }, -- require('review_relay').setup(opts); see below
-}
-```
-
-The plugin carries the core prebuilt for every platform the VSIX ships (macOS, Linux and Windows; x86_64 and arm64) in `bin/<os>-<arch>/review-relay`, committed to the repository, and runs the one for the platform it is on. Installing it is only getting the files: lazy.nvim needs no `build`, and copying the plugin's directory to another machine (an SSH host, say) is enough there too, with no Go, compiler or network. On another platform it says which ones it has; build a core with `scripts/build-bins.sh` from a checkout, or point `cmd` (below) at one.
-
-- `:ReviewRelay` opens the panel — the files with threads, the threads, the overall comment — joining the review running for the current directory or starting one that stops when Neovim exits. In it: `j`/`k`, `<CR>` open a file or thread (a directory folds, the filter turns), `r` reply, `s` resolve / reopen, `f` filter, `o` overall comment, `R` refresh, `q` close.
-- `:ReviewRelay comment` comments on the cursor line, or on a visual range. The comment is written in a markdown buffer in a float under the lines: `<C-s>` or `:w` sends, `q` or `:q` drops it; leaving it keeps the draft.
-- On a thread's lines, `r` replies and `s` resolves or reopens (elsewhere they are `r` and `s`). `]r` / `[r` go to the next / previous open thread, across files. `:ReviewRelay reply | resolve | edit | delete | overall | next | prev | refresh | stop` do the same as commands.
-- A thread belongs to its file's buffer: it shows in every window on it, a window in diff mode too, follows your edits (and tells the review where its lines went), and a reply or an agent's comment shows at once. A buffer that is no file of the work tree (an old revision's scratch buffer) takes no comments, and says so.
-- In DevHub's GUI (with [devhub.nvim](https://github.com/statiolake/devhub.nvim)), a thread is a card under its last line — the comments in markdown, who wrote them, Reply and Resolve with their keys — and the panel is drawn. Elsewhere a thread is virt_lines under its last line and a sign, and the panel is the same buffer as text; everything works the same.
-
-```lua
-require('review_relay').setup {
-  cmd = nil,            -- the core's executable; nil: bin/<os>-<arch>/review-relay of the plugin
-  auto_attach = true,   -- join a running review at startup and on :cd (never starts one)
-  author = nil,         -- your name; nil: git config user.name
-  width = 54,           -- the panel's width
-  thread_keys = { reply = 'r', resolve = 's' }, -- on a thread's lines; false: none
-  keys = { next = ']r', prev = '[r' },           -- in the review's file buffers; false: none
-  notify = true,        -- a notification when the agent answers
-  colors = { agent = 'Function', human = 'DiagnosticInfo', waiting = 'DiagnosticWarn', resolved = 'Comment', ok = 'DiagnosticOk' },
-}
-```
-
-Neovim 0.9 or later.
+The Neovim plugin over the same core is in [`nvim/`](../nvim/README.md) of the same repository.
 
 ## Development
 
+In `vscode/` of [statiolake/review-relay](https://github.com/statiolake/review-relay):
+
 ```bash
 npm install
-npm test        # builds the core into bin/, the extension's tests, and tests/nvim (headless Neovim)
-go test ./...   # the core
+npm test        # builds the core into bin/, then the extension's tests
 npm run build
 ```
 
-Building needs Go: `npm run build:cli` builds the core (`cmd/review-relay`) for this platform into `bin/`, and `npm run build:cli:all` (`scripts/build-bins.sh`) for every platform the VSIX ships; `scripts/build-bins.sh --check` fails unless `bin/` is what the source builds. Press F5 in VS Code to launch an Extension Development Host. `npm run package` builds the cross-platform binaries and creates a VSIX. `tests/nvim/run.sh` (`NVIM=…` for another Neovim) runs the Neovim plugin against the core in `bin/`.
-
-`bin/` is committed: it is what installs run. After changing the core (`cmd/`, `internal/`, `go.mod`, `go.sum`), run `scripts/build-bins.sh` and commit `bin/` with the change. The build is reproducible (no cgo, `-trimpath`, no VCS stamp, stripped, one pinned Go release that Go fetches if yours differs), so the same source gives the same bytes on any machine. On `main`, `.github/workflows/bin.yml` does it for you: a push that changes the core and not `bin/` gets a bot commit with the rebuilt `bin/`. `.github/workflows/bin-check.yml` fails a pull request (or a push touching `bin/`) whose `bin/` is not what its source builds. With lazy.nvim on a checkout of your own (`dir = …`), `build = 'scripts/build-bins.sh host'` rebuilds the core there on each update.
+Building needs Go: `npm run build:cli` builds the core (the repository's root package, `../scripts/build-bins.sh`) for this platform into `vscode/bin/`, and `npm run build:cli:all` for every platform the VSIX ships. Press F5 in VS Code to launch an Extension Development Host. `npm run package` builds the cross-platform binaries and creates a VSIX. `bin/` is not committed; a release of the repository (one tag for the core, the viewer, this VSIX and DevHub's extension) builds it.

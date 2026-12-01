@@ -66,5 +66,5 @@ test("offers resolve and reopen on the native thread title", () => {
 
 test("the core reports the extension's version", () => {
   const { version } = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
-  assert.match(readFileSync("cmd/review-relay/main.go", "utf8"), new RegExp(`var version = "${version.replace(/\./g, "\\.")}"`));
+  assert.match(readFileSync("../main.go", "utf8"), new RegExp(`var version = "${version.replace(/\./g, "\\.")}"`));
 });

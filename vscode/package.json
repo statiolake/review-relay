@@ -8,11 +8,12 @@
   "author": "statiolake",
   "repository": {
     "type": "git",
-    "url": "https://github.com/statiolake/vscode-review-relay.git"
+    "url": "https://github.com/statiolake/review-relay.git",
+    "directory": "vscode"
   },
-  "homepage": "https://github.com/statiolake/vscode-review-relay#readme",
+  "homepage": "https://github.com/statiolake/review-relay/tree/main/vscode#readme",
   "bugs": {
-    "url": "https://github.com/statiolake/vscode-review-relay/issues"
+    "url": "https://github.com/statiolake/review-relay/issues"
   },
   "keywords": [
     "review",
@@ -319,13 +320,13 @@
   "scripts": {
     "vscode:prepublish": "npm run check && npm run build:cli:all && esbuild src/extension.ts --bundle --minify --platform=node --external:vscode --outfile=dist/extension.js",
     "build": "npm run build:cli && esbuild src/extension.ts --bundle --platform=node --external:vscode --outfile=dist/extension.js",
-    "build:cli": "sh scripts/build-bins.sh host",
-    "build:cli:all": "sh scripts/build-bins.sh",
+    "build:cli": "sh ../scripts/build-bins.sh --out vscode/bin host",
+    "build:cli:all": "sh ../scripts/build-bins.sh --out vscode/bin",
     "package": "vsce package",
     "publish": "npm run publish:vsce && npm run publish:ovsx",
     "check": "tsc --noEmit",
-    "test": "npm run build:cli && npm run test:compile && node --test dist-test/test/**/*.test.js && npm run test:nvim",
-    "test:nvim": "tests/nvim/run.sh",
+    "test": "npm run build:cli && npm run test:compile && node --test dist-test/test/**/*.test.js",
+    "test:nvim": "sh ../nvim/tests/run.sh",
     "test:compile": "tsc -p tsconfig.test.json",
     "publish:vsce": "vsce publish",
     "publish:ovsx": "ovsx publish"

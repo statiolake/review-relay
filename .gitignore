@@ -1,2 +1,9 @@
 /review-relay
 .playwright-mcp/
+/bin/
+/release/
+*.vsix
+node_modules/
+vscode/bin/
+vscode/dist/
+vscode/dist-test/

@@ -2,9 +2,14 @@
 
 <img src="internal/viewer/assets/icon.svg" width="96" alt="">
 
-A lightweight, standalone review viewer whose inline comments are shared live with local coding agents: review and diff in one window, meant to sit next to a terminal editor such as Vim.
+Review comments shared live between you and local coding agents. This repository is Review Relay's one home: one core and its front-ends, released from one tag.
 
-It is a product of its own. The [Review Relay](https://github.com/statiolake/vscode-review-relay) extension for VS Code and Neovim has a separate core and keeps its reviews apart; neither depends on the other.
+- **The viewer** (below): a lightweight, standalone review window — review and diff in one — meant to sit next to a terminal editor such as Vim.
+- **VS Code** ([`vscode/`](vscode/README.md)): comments in VS Code's own comment UI (the Marketplace's *Review Relay*, `statiolake.vscode-review-relay`).
+- **Neovim** ([`nvim/`](nvim/README.md)): comments on Neovim's buffers.
+- **DevHub** (`devhub/`, to come): DevHub's レビュー tab as an extension.
+
+All of them are front-ends of one core, the `review-relay` binary: a workspace has one review, whichever front-end opened it first runs it, and every window, editor and agent of that workspace shares its threads and its reviewed marks. Front-ends that are programs of their own talk to it through `review-relay attach` (JSON lines over a child's stdio); [docs/architecture.md](docs/architecture.md) has the design and the whole API. (The VS Code extension and the Neovim plugin were statiolake/vscode-review-relay, with a comments-only core of their own, up to 0.5; they and their history are merged here.)
 
 - File tree and read-only preview in a native window (the OS WebView; no browser or Electron)
 - Add, edit, reply to and delete comments on a line or a dragged range
@@ -102,7 +107,7 @@ Keyboard (Vim-like normal mode; `?` shows all). `⌘` shortcuts use Ctrl on Linu
 | `/` or `⌘F`, then `n` `p` | Find in file; Enter accepts, `n` / `p` step through matches |
 | `⌘E` | Go to file (fuzzy) |
 
-Comments always belong to lines of the current file; the diff is only a visual aid. Only one viewer runs per workspace.
+Comments always belong to lines of the current file; the diff is only a visual aid. A workspace has one review: a window joins the review an editor or DevHub runs for it (and runs it while open when none does), and windows of different diffs of one workspace share its comments.
 
 App shortcuts on macOS: ⌘W closes the review, ⌘Q quits Review Relay, ⌘M minimizes; File > Open Recent reopens a past review.
 
@@ -122,13 +127,35 @@ review-relay navigate --comment COMMENT_ID
 review-relay navigate --path PATH --line N [--end-line N]
 ```
 
-The CLI finds the running viewer from the current directory (or `--workspace`). Paths are relative to the workspace root and line numbers are zero-based. A reply moves its whole thread to the given location and reopens it if it was resolved. A resolved thread's root comment has `"resolved": true`; `--unresolved` lists only open threads.
+The CLI finds the running review from the current directory (or `--workspace`): a viewer window's, an editor's or `review-relay serve`'s. Paths are relative to the workspace root and line numbers are zero-based. A reply moves its whole thread to the given location and reopens it if it was resolved. A resolved thread's root comment has `"resolved": true`; `--unresolved` lists only open threads.
 
-The HTTP API (`/health`, `/v1/comments`, `/v1/comments/:id/replies`, `/v1/comments/:id/resolved`, `/v1/navigate`) listens only on `127.0.0.1` and rejects requests from other browser origins or with a foreign `Host` header.
+The HTTP API (`/health` and `/v1/…`, listed in [docs/architecture.md](docs/architecture.md)) listens only on `127.0.0.1` and rejects requests from browsers or with a foreign `Host` header; a window's page talks to a proxy of its own.
+
+## Front-ends: `review-relay attach`
+
+```text
+review-relay attach [--workspace PATH] [--no-start]   JSON lines on stdin/stdout carrying the review's API
+review-relay serve [--workspace PATH]                 run the review with no window until interrupted
+review-relay version
+```
+
+`attach` joins the review running for the workspace or runs one while attached, and reaches the next one when it goes away. Besides the comments, it carries what a diff front-end needs, for any diff of the workspace named per request (`scope=["--branch"]`, `["HEAD"]`, `["X"]`, `["--merge-base","X"]`, the right side always the work tree; or `args=` with any `git diff` arguments): the changed files with statuses, renames, untracked files and line counts, the base, a file's view with both line numbers, reviewed marks per diff with their snapshots, what changed since, and marks imported from git blobs. See [docs/architecture.md](docs/architecture.md).
 
 ## Data
 
-Reviews are stored outside the workspace, in `<user config dir>/review-relay/workspaces/<hash>/`, so they never end up in a commit. If the stored data is corrupted, the viewer refuses to start and names the file to move away.
+Reviews are stored outside the workspace, in `<user config dir>/review-relay/workspaces/<hash>/`, so they never end up in a commit: the comments, the viewer's layout and each diff's reviewed marks with their snapshots. The first time a workspace is opened, the review the editors kept in their own core's directory (`<user config dir>/vscode-review-relay/workspaces/<hash>/`, up to 0.5) is taken in once; neither is moved or deleted. If the stored data is corrupted, the review refuses to start and names the file to move away.
+
+## Development
+
+```sh
+go test ./...                     # the core and the viewer (CGO_ENABLED=0 without WebView libraries)
+scripts/build-bins.sh             # the core without cgo for every platform, into bin/
+scripts/build-bins.sh --check     # two builds, apart, must be the same bytes
+(cd vscode && npm ci && npm test) # the VS Code extension (builds the core into vscode/bin/)
+nvim/tests/run.sh                 # the Neovim plugin, headless (NVIM=… for another Neovim)
+```
+
+`bin/` is not committed. A `v*` tag (the version of `main.go` and `vscode/package.json`) runs `.github/workflows/release.yml`: `scripts/release-assets.sh` builds the core for every platform, the VSIX and, once `devhub/manifest.json` exists, `devhub-extension.tgz` (`scripts/devhub-extension.sh`), with `SHA256SUMS`, and publishes them as the tag's release.
 
 ## License
 

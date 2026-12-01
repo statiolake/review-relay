@@ -30,5 +30,35 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.0-dev
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go build ./...
+      - run: CGO_ENABLED=0 go build .
       - run: go vet ./...
       - run: go test -race ./...
+
+  # The core every front-end ships (no cgo) builds for every platform, and
+  # two builds of it, apart, are the same bytes.
+  bins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: scripts/build-bins.sh --check
+
+  vscode:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run check
+      - run: npm test

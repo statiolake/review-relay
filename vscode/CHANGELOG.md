@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- The Neovim plugin carries the core prebuilt for every platform the VSIX ships (macOS, Linux and Windows; x86_64 and arm64) in `bin/`, committed, and runs the one for its platform: installing it (lazy.nvim, or copying its directory) needs no build step, Go, curl or network. `build.lua` and the GitHub release of the cores are gone. On another platform the plugin says which ones it ships.
-- `scripts/build-bins.sh` rebuilds `bin/` reproducibly (`npm run build:cli` / `build:cli:all` run it); `.github/workflows/bin.yml` commits a rebuilt `bin/` to `main` when the core changes, and `bin-check.yml` fails a pull request whose `bin/` does not match its source.
+- One home: the extension moved to `vscode/` of [statiolake/review-relay](https://github.com/statiolake/review-relay), with the Neovim plugin (`nvim/`), the standalone viewer and DevHub's extension, all front-ends of one core, the repository's `review-relay` (this extension's comments-only core is merged back into it). A workspace has one review: a viewer window and VS Code open on it share its threads, whichever started it.
+- Reviews are stored in `<user config dir>/review-relay/workspaces/<hash>/state.json`; the one 0.5 kept in `vscode-review-relay/workspaces/<hash>/` is taken in the first time a workspace is opened, and left where it was.
+- `bin/` is no longer committed: the release (one tag for everything) builds it, reproducibly (`scripts/build-bins.sh`).
 
 ## 0.5.0
 
