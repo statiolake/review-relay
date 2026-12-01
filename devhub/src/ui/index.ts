@@ -19,27 +19,27 @@ const part: PartModule = {
     });
     ctx.pages.onOpen((page, workspace) => {
       const machine = ctx.part("machine", { workspace: workspace.id });
-      pages.set(
-        workspace.id,
-        new ReviewPage(
-          page,
-          {
-            machine: <T extends Json | void>(method: string, ...args: Json[]) =>
-              machine.call<T>(method, ...args),
-            beside: () => ctx.agents.beside(workspace.id),
-            send: (agent, text) => ctx.agents.send(agent, text),
-            ask: (question, answers) => ctx.ui.ask(question, answers),
-            texts: (): Texts => ({
-              review_comment: ctx.settings.get<string>("review_comment"),
-              review_submitted: ctx.settings.get<string>("review_submitted"),
-              review_question: ctx.settings.get<string>("review_question"),
-            }),
-            log: ctx.log,
-          },
-          workspace.folder,
-        ),
+      const review = new ReviewPage(
+        page,
+        {
+          machine: <T extends Json | void>(method: string, ...args: Json[]) =>
+            machine.call<T>(method, ...args),
+          beside: () => ctx.agents.beside(workspace.id),
+          send: (agent, text) => ctx.agents.send(agent, text),
+          ask: (question, answers) => ctx.ui.ask(question, answers),
+          texts: (): Texts => ({
+            review_comment: ctx.settings.get<string>("review_comment"),
+            review_submitted: ctx.settings.get<string>("review_submitted"),
+            review_question: ctx.settings.get<string>("review_question"),
+          }),
+          log: ctx.log,
+        },
+        workspace.folder,
       );
+      pages.set(workspace.id, review);
       page.onDidClose(() => {
+        // A page opened again since is not this one's to end.
+        if (pages.get(workspace.id) !== review) return;
         pages.delete(workspace.id);
         machine.call(MACHINE.unfollow).catch((error: unknown) => {
           ctx.log.error(

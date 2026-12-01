@@ -251,6 +251,25 @@ describe("the review page", () => {
     expect(t.node("submit")).toBeUndefined();
   });
 
+  it("takes the person's actions one at a time, each on the state the last one left", async () => {
+    const t = await shown();
+    await t.act("comment", { node: "file", view: { cursor: t.pos(2) } });
+    const done = [
+      t.review.queue("list", { node: "bar" }),
+      t.review.queue("toView", { node: "bar" }),
+      t.review.queue("composerSubmit", { node: "file", field: { id: "x", value: "one" } }),
+      t.review.queue("comment", { node: "file", view: { cursor: t.pos(1) } }),
+      t.review.queue("composerSubmit", { node: "file", field: { id: "y", value: "two" } }),
+    ];
+    await Promise.all(done);
+    expect(t.failures).toEqual([]);
+    expect(t.state()).toMatchObject({ list: "paths", onlyUnviewed: true, nextId: 3 });
+    expect(t.state().comments.map((one) => [one.id, one.body])).toEqual([
+      [1, "one"],
+      [2, "two"],
+    ]);
+  });
+
   it("edits and deletes a pending comment from its thread", async () => {
     const t = await shown();
     await t.act("comment", { node: "file", view: { cursor: t.pos(2) } });

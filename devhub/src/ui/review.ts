@@ -113,7 +113,7 @@ export class ReviewPage {
       ],
     });
     page.onAction((name, item) => {
-      void this.act(name, item).catch((error: unknown) => this.#fail(error));
+      void this.queue(name, item);
     });
     page.onDidShow(() => {
       void this.show().catch((error: unknown) => this.#fail(error));
@@ -306,6 +306,20 @@ export class ReviewPage {
   }
 
   // --- the person's actions --------------------------------------------------
+
+  /**
+   * The person's actions one at a time, each on the state the one before
+   * left (two keys in a row must not both start from the same state). Not
+   * `show` nor `changed`: `follow` waits on `review.changed`.
+   */
+  queue(name: string, item: ActionItem): Promise<void> {
+    this.#actions = this.#actions
+      .then(() => this.act(name, item))
+      .catch((error: unknown) => this.#fail(error));
+    return this.#actions;
+  }
+
+  #actions: Promise<void> = Promise.resolve();
 
   /** An action of the page (`onAction`); `render.ts` names them. */
   async act(name: string, item: ActionItem): Promise<void> {
