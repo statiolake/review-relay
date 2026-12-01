@@ -13,3 +13,16 @@ await build({
   external: ["@devhub/api", "@devhub/api/*"],
   logLevel: "warning",
 });
+
+// The ui part runs in a Worker of DevHub's UI part runner: one bundled file,
+// no Node, `@devhub/api` (and the `std` modules it provides) external.
+await build({
+  entryPoints: { ui: "src/ui/index.ts" },
+  outdir: "dist",
+  bundle: true,
+  platform: "neutral",
+  format: "cjs",
+  target: "es2022",
+  external: ["@devhub/api", "@devhub/api/*"],
+  logLevel: "warning",
+});

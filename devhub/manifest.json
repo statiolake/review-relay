@@ -3,8 +3,27 @@
   "title": "Review Relay",
   "version": "0.5.0",
   "apiVersion": 1,
-  "activation": [],
+  "activation": [
+    "page"
+  ],
+  "page": {
+    "title": "レビュー",
+    "icon": "diff",
+    "placement": "side"
+  },
   "parts": {
+    "ui": {
+      "main": "dist/ui.js",
+      "capabilities": [
+        "page",
+        "ui.read",
+        "ui.ask",
+        "clipboard.write",
+        "links",
+        "agents.send",
+        "editor.write"
+      ]
+    },
     "machine": {
       "main": "dist/machine.js",
       "node": {
@@ -14,9 +33,31 @@
           "${extension}/bin/linux-amd64/review-relay",
           "${extension}/bin/linux-arm64/review-relay"
         ],
-        "fs": { "read": ["${root}", "${git}"] }
+        "fs": {
+          "read": [
+            "${root}",
+            "${git}"
+          ]
+        }
       },
       "capabilities": []
+    }
+  },
+  "settings": {
+    "review_comment": {
+      "type": "string",
+      "default": "マスターより: レビューコメント ({ROOT}):\n{COMMENT}\nこれに沿って直してください。",
+      "description": "A comment sent on its own to the Agent beside the area; {ROOT} the Workspace's folder, {COMMENT} the comment with its lines"
+    },
+    "review_submitted": {
+      "type": "string",
+      "default": "マスターより: レビュー ({ROOT}、コメント {COUNT} 件):\n{SUMMARY}{COMMENTS}\nこれに沿って直してください。",
+      "description": "The review, its pending comments sent together; {ROOT}, {COUNT}, {SUMMARY} (the overall comment and a blank line, or nothing), {COMMENTS}"
+    },
+    "review_question": {
+      "type": "string",
+      "default": "マスターより: コードについての質問 ({ROOT}):\n{COMMENT}\n答えてください。質問なので、頼まれない限りコードは変えないでください。",
+      "description": "A question about lines of code, sent at once; {ROOT}, {COMMENT}"
     }
   }
 }

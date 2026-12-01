@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@devhub/api':
-        specifier: github:statiolake/devhub#421277246efc7166f0a8d15c08ce890af24f4ed6&path:/packages/extension-api
-        version: git+https://git@github.com:statiolake/devhub.git#421277246efc7166f0a8d15c08ce890af24f4ed6&path:/packages/extension-api
+        specifier: github:statiolake/devhub#41990d0c78bd93642f14796bfa3e05960e223e89&path:/packages/extension-api
+        version: git+https://git@github.com:statiolake/devhub.git#41990d0c78bd93642f14796bfa3e05960e223e89&path:/packages/extension-api
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -26,8 +26,8 @@ importers:
 
 packages:
 
-  '@devhub/api@git+https://git@github.com:statiolake/devhub.git#421277246efc7166f0a8d15c08ce890af24f4ed6&path:/packages/extension-api':
-    resolution: {commit: 421277246efc7166f0a8d15c08ce890af24f4ed6, path: /packages/extension-api, repo: git@github.com:statiolake/devhub.git, type: git}
+  '@devhub/api@git+https://git@github.com:statiolake/devhub.git#41990d0c78bd93642f14796bfa3e05960e223e89&path:/packages/extension-api':
+    resolution: {commit: 41990d0c78bd93642f14796bfa3e05960e223e89, path: /packages/extension-api, repo: git@github.com:statiolake/devhub.git, type: git}
     version: 1.0.0
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -584,7 +584,7 @@ packages:
 
 snapshots:
 
-  '@devhub/api@git+https://git@github.com:statiolake/devhub.git#421277246efc7166f0a8d15c08ce890af24f4ed6&path:/packages/extension-api': {}
+  '@devhub/api@git+https://git@github.com:statiolake/devhub.git#41990d0c78bd93642f14796bfa3e05960e223e89&path:/packages/extension-api': {}
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

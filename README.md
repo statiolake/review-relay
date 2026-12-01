@@ -7,7 +7,7 @@ Review comments shared live between you and local coding agents. This repository
 - **The viewer** (below): a lightweight, standalone review window — review and diff in one — meant to sit next to a terminal editor such as Vim.
 - **VS Code** ([`vscode/`](vscode/README.md)): comments in VS Code's own comment UI (the Marketplace's *Review Relay*, `statiolake.vscode-review-relay`).
 - **Neovim** ([`nvim/`](nvim/README.md)): comments on Neovim's buffers.
-- **DevHub** (`devhub/`, to come): DevHub's レビュー tab as an extension.
+- **DevHub** (`devhub/`): DevHub's レビュー tab as an extension.
 
 All of them are front-ends of one core, the `review-relay` binary: a workspace has one review, whichever front-end opened it first runs it, and every window, editor and agent of that workspace shares its threads and its reviewed marks. Front-ends that are programs of their own talk to it through `review-relay attach` (JSON lines over a child's stdio); [docs/architecture.md](docs/architecture.md) has the design and the whole API. (The VS Code extension and the Neovim plugin were statiolake/vscode-review-relay, with a comments-only core of their own, up to 0.5; they and their history are merged here.)
 

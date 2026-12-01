@@ -12,7 +12,7 @@ package and `internal/`) and its **front-ends**:
 | `internal/viewer`, `internal/app`, `internal/macapp`, `window_*.go` | the standalone viewer: a window (WebView; the resident app on macOS) or a browser, a front-end of the core like the others |
 | `vscode/` | the VS Code extension (comments in VS Code's own UI) |
 | `nvim/` | the Neovim plugin (comments on buffers) |
-| `devhub/` | DevHub's extension: a `machine` part running the core (a `ui` part drawing it to come) |
+| `devhub/` | DevHub's extension: a `machine` part running the core, a `ui` part drawing it |
 
 ```
                  agents ── review-relay comments … (CLI) ──┐
@@ -221,7 +221,17 @@ else.
   change. It keeps the front-end's state (scope, recent revisions,
   toggles, comments) in DevHub's `workspace.storage`. Its comments are
   DevHub's (messages to the Agent beside the area), not the core's
-  threads, so it draws no `navigate` event. The `ui` part is to come.
+  threads, so it draws no `navigate` event. Its `ui` part
+  (`devhub/src/ui/`, one bundled file for DevHub's UI part runner, no
+  Node) is the page in the right area (レビュー): one `ReviewPage` per
+  Workspace's page (`review.ts`), each reaching that Workspace's `machine`
+  part (`part("machine", { workspace })`), following while shown
+  (`follow`/`unfollow`, `review.changed`); its tree is `render.ts`'s (the
+  toolbar, the file list through `std/pages`, the file as an inline
+  `diffView` built from the core's view, a `codeView` for a file with no
+  change, the comments as threads, the composer); the messages to the
+  Agent are worded by the extension's settings (`review_comment`,
+  `review_submitted`, `review_question`) and sent with `agents.send`.
 
 ## Releases
 
