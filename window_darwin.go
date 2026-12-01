@@ -17,7 +17,7 @@ import (
 	"github.com/statiolake/review-relay/internal/macapp"
 )
 
-//go:embed internal/server/assets/icon.png
+//go:embed internal/viewer/assets/icon.png
 var appIcon []byte
 
 // Cocoa must run on the main thread; locking it here keeps the main

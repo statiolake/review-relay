@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -283,4 +285,72 @@ func TestDetectBaseBranch(t *testing.T) {
 	if _, err := DetectBaseBranch(dir); err == nil {
 		t.Fatal("no base accepted")
 	}
+}
+
+func TestCountsFollowRenamesAndSkipBinaries(t *testing.T) {
+	dir := repo(t)
+	git(t, dir, "mv", "old name.txt", "new name.txt")
+	write(t, dir, "new name.txt", "renamed content\nline2\nline3\nline4\n")
+	write(t, dir, "edit.txt", "a\nB\nc\n")
+	write(t, dir, "img.bin", "a\x00b")
+	w, err := Open(dir, []string{"HEAD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := w.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		counts := "binary"
+		if f.Added != nil {
+			counts = fmt.Sprintf("+%d-%d", *f.Added, *f.Deleted)
+		}
+		got[f.Path] = f.Status + f.OldPath + counts + fmt.Sprint(f.Untracked)
+	}
+	want := map[string]string{
+		"edit.txt":     "M+1-1false",
+		"new name.txt": "Rold name.txt+1-0false",
+		"img.bin":      "Abinarytrue",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestBaseNamesTheRevisionAndItsCommit(t *testing.T) {
+	dir := repo(t)
+	head := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"HEAD"}, "HEAD " + head},
+		{[]string{"--merge-base", "main"}, "main " + head},
+		{[]string{"--cached"}, "<nil>"},
+		{[]string{}, "<nil>"},
+	} {
+		w, err := Open(dir, c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := w.Base()
+		got := "<nil>"
+		if b != nil {
+			got = b.Name + " " + b.Commit
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%v: %s %v, want %s", c.args, got, err, c.want)
+		}
+	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

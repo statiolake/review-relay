@@ -1,6 +1,6 @@
 # review-relay
 
-<img src="internal/server/assets/icon.svg" width="96" alt="">
+<img src="internal/viewer/assets/icon.svg" width="96" alt="">
 
 A lightweight, standalone review viewer whose inline comments are shared live with local coding agents: review and diff in one window, meant to sit next to a terminal editor such as Vim.
 
@@ -134,4 +134,4 @@ Reviews are stored outside the workspace, in `<user config dir>/review-relay/wor
 
 MIT; see [LICENSE](LICENSE).
 
-The bundled [highlight.js](https://highlightjs.org/) (`internal/server/assets/highlight/`) is distributed under the BSD 3-Clause License; see the `LICENSE` file in that directory.
+The bundled [highlight.js](https://highlightjs.org/) (`internal/viewer/assets/highlight/`) is distributed under the BSD 3-Clause License; see the `LICENSE` file in that directory.

@@ -162,3 +162,68 @@ func TestAttachUsesTheWorkTreeRootAndRejectsNoDirectory(t *testing.T) {
 		t.Fatalf("attached to a missing directory: %v %q", err, out.String())
 	}
 }
+
+// DevHub's front-end over the boundary: a scope's files, a file's view,
+// marking it viewed (every attached front-end told), what changed since.
+func TestAttachCarriesAScopesFilesViewsAndMarks(t *testing.T) {
+	session.Dir = t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	repo, _ := filepath.EvalSymlinks(t.TempDir())
+	gitIn := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	gitIn("init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644)
+	gitIn("add", "-A")
+	gitIn("commit", "-qm", "init")
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o644)
+
+	p := start(t, repo)
+	p.next(t, "attached")
+	other := start(t, repo)
+	other.next(t, "attached")
+	const scope = "scope=%5B%22HEAD%22%5D" // ["HEAD"]
+
+	p.send(t, Request{ID: 1, Method: "GET", Path: "/v1/files?" + scope})
+	r := p.next(t, "response")
+	var files struct {
+		Files []struct {
+			Path, Hash string
+			Added      int
+		}
+		Diff struct{ Base struct{ Name string } }
+	}
+	if json.Unmarshal(r.Body, &files); r.Status != 200 || len(files.Files) != 1 || files.Files[0].Added != 1 || files.Diff.Base.Name != "HEAD" {
+		t.Fatalf("files: %d %s", r.Status, r.Body)
+	}
+
+	p.send(t, Request{ID: 2, Method: "GET", Path: "/v1/view?path=a.txt&" + scope})
+	if r := p.next(t, "response"); r.Status != 200 || !strings.Contains(string(r.Body), `"changed":true`) {
+		t.Fatalf("view: %d %s", r.Status, r.Body)
+	}
+
+	p.send(t, Request{ID: 3, Method: "PUT", Path: "/v1/reviewed?" + scope,
+		Body: json.RawMessage(`{"files":[{"path":"a.txt","hash":"` + files.Files[0].Hash + `"}]}`)})
+	if r := p.next(t, "response"); r.ID != 3 || r.Status != 200 {
+		t.Fatalf("mark: %d %s", r.Status, r.Body)
+	}
+	if ev := other.next(t, "event"); ev.Name != "state" {
+		t.Fatalf("the other front-end was not told: %+v", ev)
+	}
+
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\nthree\n"), 0o644)
+	p.send(t, Request{ID: 4, Method: "GET", Path: "/v1/view?path=a.txt&full=1&" + scope})
+	if r := p.next(t, "response"); r.Status != 200 || !strings.Contains(string(r.Body), `"sinceLines":[3]`) {
+		t.Fatalf("changed since: %d %s", r.Status, r.Body)
+	}
+
+	p.send(t, Request{ID: 5, Method: "GET", Path: "/v1/files?scope=%5B%22a..b%22%5D"})
+	if r := p.next(t, "response"); r.Status != 400 || !strings.Contains(string(r.Body), "range") {
+		t.Fatalf("a range: %d %s", r.Status, r.Body)
+	}
+}
