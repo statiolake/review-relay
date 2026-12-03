@@ -1,6 +1,8 @@
 # On a v* tag: builds everything one release holds (scripts/release-assets.sh)
 # — the core for every platform, the VSIX, DevHub's extension once devhub/
-# exists, and SHA256SUMS — and publishes them as that tag's GitHub release.
+# exists, and SHA256SUMS — and publishes them as that tag's GitHub release
+# (scripts/publish-release.sh: a draft, every asset, then published, once; the
+# repository's releases are immutable, and a published one is never touched).
 # The tag must be the version (main.go's and vscode/package.json's); the
 # release notes are the tag's message.
 name: Release
@@ -34,16 +36,7 @@ jobs:
         run: |
           tar -xzf release/review-relay-linux-amd64.tar.gz -O review-relay > /tmp/core && chmod +x /tmp/core
           test "v$(/tmp/core version)" = "$GITHUB_REF_NAME"
-      - name: Publish the release
+      - name: Publish the release (draft, assets, then published; immutable)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
-          git for-each-ref --format='%(contents)' "refs/tags/$TAG" > notes.md
-          if [ -z "$(tr -d '[:space:]' < notes.md)" ]; then echo "Release $TAG" > notes.md; fi
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" release/* --clobber
-          else
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md release/*
-          fi
+        run: scripts/publish-release.sh "$GITHUB_REF_NAME"
