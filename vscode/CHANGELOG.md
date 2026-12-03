@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - One home: the extension moved to `vscode/` of [statiolake/review-relay](https://github.com/statiolake/review-relay), with the Neovim plugin (`nvim/`), the standalone viewer and DevHub's extension, all front-ends of one core, the repository's `review-relay` (this extension's comments-only core is merged back into it). A workspace has one review: a viewer window and VS Code open on it share its threads, whichever started it.
 - Reviews are stored in `<user config dir>/review-relay/workspaces/<hash>/state.json`; the one 0.5 kept in `vscode-review-relay/workspaces/<hash>/` is taken in the first time a workspace is opened, and left where it was.
