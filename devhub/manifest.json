@@ -23,8 +23,6 @@
       "capabilities": [
         "page",
         "ui.read",
-        "ui.ask",
-        "clipboard.write",
         "links",
         "agents.send",
         "editor.read",

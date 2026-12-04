@@ -75,3 +75,4 @@ jobs:
         with:
           node-version: 22
       - run: scripts/devhub-bundle.sh
+      - run: node --check devhub/page/app.js

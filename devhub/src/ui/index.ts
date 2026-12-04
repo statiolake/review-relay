@@ -1,11 +1,12 @@
 /**
  * Review's `ui` part: a Worker with no Node, one for every Workspace's
- * page. Each page is a `ReviewPage` over its Workspace's `machine` part
- * (`part("machine", { workspace })`), which tells it of changes with
- * `review.changed` while the page is shown.
+ * page. Each page is a web frame (`devhub/page/`) and a `ReviewPage` over
+ * its Workspace's `machine` part (`part("machine", { workspace })`), which
+ * tells it of changes with `review.changed` while the page is shown.
  */
 import type { ExtensionContext, Json, PartModule } from "@devhub/api";
 import { MACHINE, UI, type Changed } from "../machine/protocol.js";
+import { LAYOUT_KEY, type Layout } from "./frame.js";
 import type { Texts } from "./lines.js";
 import { relativeTo, type EditorAt } from "./navigate.js";
 import { ReviewPage } from "./review.js";
@@ -16,7 +17,17 @@ const part: PartModule = {
     ctx.handle(UI.changed, async (value) => {
       const changed = value as unknown as Changed;
       // A Workspace whose page is closed has nothing to draw it on.
-      await pages.get(changed.workspace)?.changed(changed);
+      pages.get(changed.workspace)?.changed(changed);
+    });
+    // The theme or the Editor's font: every page's frame wears it.
+    ctx.ui.onDidChangeTheme(() => {
+      for (const review of pages.values()) {
+        review.themeChanged().catch((error: unknown) => {
+          ctx.log.error(
+            `the review's frame did not get the theme: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      }
     });
     // The palette's "Review: Open Current File" (manifest `command.palette`): the
     // review of the Editor's current file at its cursor (`ui.active`).
@@ -39,7 +50,7 @@ const part: PartModule = {
       const review = pages.get(workspace.id);
       const path = relativeTo(workspace.folder, file);
       if (review === undefined || path === undefined) return false;
-      await review.openAt(path, line ?? 1);
+      review.openAt(path, line ?? 1);
       review.reveal();
       return true;
     });
@@ -52,7 +63,14 @@ const part: PartModule = {
             machine.call<T>(method, ...args),
           beside: () => ctx.agents.beside(workspace.id),
           send: (agent, text) => ctx.agents.send(agent, text),
-          ask: (question, answers) => ctx.ui.ask(question, answers),
+          theme: () => ctx.ui.theme(),
+          layout: async () => {
+            const kept = await ctx.storage.get<Layout>(LAYOUT_KEY);
+            if (kept !== undefined && kept !== "inline" && kept !== "split")
+              throw new Error(`the review's layout is kept as ${JSON.stringify(kept)}, not inline or split`);
+            return kept ?? "split";
+          },
+          setLayout: (layout) => ctx.storage.set(LAYOUT_KEY, layout),
           texts: (): Texts => ({
             review_comment: ctx.settings.get<string>("review_comment"),
             review_submitted: ctx.settings.get<string>("review_submitted"),

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Review Relay</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="files">
+    <div class="pane-tools">
+      <div class="tool-row">
+        <select id="scope" title="差分の基準">
+          <option value="branch">ブランチ</option>
+          <option value="uncommitted">未コミット</option>
+          <option value="revision">指定</option>
+        </select>
+        <span id="base" class="chip"></span>
+      </div>
+      <form id="revision" class="tool-row" hidden>
+        <input id="revision-input" type="text" list="recent" spellcheck="false" autocomplete="off"
+          placeholder="X か X..." title="X (X から作業ツリー) か X... (X と HEAD のマージベースから)">
+        <datalist id="recent"></datalist>
+        <button id="forget" type="button" class="ghost square" data-icon="close" title="履歴から消す"></button>
+      </form>
+      <div id="progress" title="確認済みのファイル">
+        <div class="meter"><div id="progress-fill"></div></div>
+        <span id="progress-text"></span>
+      </div>
+      <div class="tool-row">
+        <div id="list-toggle" class="segmented">
+          <button data-list="tree" class="square" data-icon="tree" data-key="T" title="ツリーで表示"></button>
+          <button data-list="paths" class="square" data-icon="paths" data-key="T" title="一覧で表示"></button>
+        </div>
+        <button id="only-unviewed" data-key="u" title="未確認のみ">未確認のみ</button>
+        <span class="spacer"></span>
+        <button id="reread" class="ghost square" data-icon="reopen" data-key="R" title="再読込"></button>
+      </div>
+    </div>
+    <div id="tree" class="scroll" role="tree"></div>
+  </aside>
+  <div class="resizer" data-side="left" tabindex="0" role="separator" aria-orientation="vertical" title="幅 (← →)"></div>
+
+  <main>
+    <div id="file-header">
+      <div id="crumb"><span id="crumb-dir"></span><span id="crumb-name"></span></div>
+      <span id="file-status" class="chip"></span>
+      <span id="file-stat"></span>
+      <span class="spacer"></span>
+      <button id="since-toggle" class="square" data-icon="since" data-key="t" title="確認後の変更だけ / すべての変更" hidden></button>
+      <div id="change-nav" class="segmented" hidden>
+        <button id="prev-change" class="square" data-icon="up" data-key="[" title="前の変更"></button>
+        <button id="next-change" class="square" data-icon="down" data-key="]" title="次の変更"></button>
+      </div>
+      <div id="layout-toggle" class="segmented" hidden>
+        <button data-layout="inline" class="square" data-icon="inline" title="インライン"></button>
+        <button data-layout="split" class="square" data-icon="split" title="左右に並べる"></button>
+      </div>
+      <button id="editor-button" class="ghost square" data-icon="editor" data-key="o" title="エディタで開く" hidden></button>
+      <button id="help-button" class="ghost square" data-icon="help" data-key="?" title="キー"></button>
+      <button id="panel-button" class="ghost square" data-icon="panel" title="レビューの欄"></button>
+    </div>
+    <div id="content-wrap">
+      <div id="search" hidden>
+        <input id="search-input" type="text" placeholder="ファイル内を検索" spellcheck="false" autocomplete="off">
+        <span id="search-count"></span>
+        <button id="search-prev" class="ghost square" data-icon="up" data-key="p" title="前の一致"></button>
+        <button id="search-next" class="ghost square" data-icon="down" data-key="n" title="次の一致"></button>
+        <button id="search-close" class="ghost square" data-icon="close" data-key="<Esc>" title="閉じる"></button>
+      </div>
+      <div id="content" class="scroll"></div>
+    </div>
+  </main>
+
+  <div class="resizer" data-side="right" tabindex="0" role="separator" aria-orientation="vertical" title="幅 (← →)"></div>
+  <aside id="panel">
+    <div id="thread-filter" class="filters">
+      <button data-filter="pending" class="active">保留中 <span></span></button>
+      <button data-filter="sent">送信済み <span></span></button>
+      <button data-filter="all">すべて <span></span></button>
+    </div>
+    <div id="threads" class="scroll"></div>
+    <textarea id="overall" placeholder="全体のコメント (任意): レビューと一緒に送ります"></textarea>
+    <footer id="panel-foot">
+      <select id="mode" title="コメントの送り方">
+        <option value="review">レビューにまとめる</option>
+        <option value="single">単発で送る</option>
+      </select>
+      <span class="spacer"></span>
+      <button id="clear-review" class="ghost square danger-text" data-icon="trash" title="消去…"></button>
+      <button id="submit-review" class="primary" data-key="S"></button>
+    </footer>
+    <div id="agent" class="agent-line"></div>
+  </aside>
+</div>
+
+<div id="error" role="alert" hidden>
+  <pre id="error-text"></pre>
+  <button id="error-close" class="ghost square" data-icon="close" title="閉じる"></button>
+</div>
+<div id="modal" class="overlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true">
+    <p id="modal-text"></p>
+    <div class="actions"></div>
+  </div>
+</div>
+<div id="help" class="overlay" hidden>
+  <div class="dialog wide" role="dialog" aria-modal="true">
+    <h2>キー</h2>
+    <dl class="keys" id="keys"></dl>
+    <p class="hint">行番号をクリックするとコメント。ドラッグか Shift-クリックで範囲を選びます。<kbd data-keys="<Esc><Esc>"></kbd> でページに戻ります。</p>
+    <div class="actions"><button id="help-close">閉じる</button></div>
+  </div>
+</div>
+<div id="finder" class="overlay" hidden>
+  <div class="palette">
+    <input id="finder-input" type="text" placeholder="ファイルへ移動" spellcheck="false" autocomplete="off">
+    <div id="finder-list" class="scroll" role="listbox"></div>
+  </div>
+</div>
+<div id="toast" role="status" hidden></div>
+<script src="highlight/highlight.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

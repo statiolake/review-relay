@@ -1,43 +1,9 @@
 /**
- * Pure helpers of the `ui` part over the core's view (`protocol.ts`): the
- * two sides a `diffView` draws, a comment's range from the view's
- * positions, the messages to the Agent, and the list's order.
+ * Pure helpers of the `ui` part over the core's view (`protocol.ts`): a
+ * comment's range and quote from the view's lines, the messages to the
+ * Agent, and what is still to view.
  */
-import type { ViewPos } from "@devhub/api";
-import type { Comment, FileStatus, ReviewFile, Scope, ViewLine } from "../machine/protocol.js";
-
-/** The old side's text (unchanged and deleted lines) and the new side's (unchanged and added). */
-export function sides(lines: readonly ViewLine[]): { old: string; new: string } {
-  const old: string[] = [];
-  const now: string[] = [];
-  for (const line of lines) {
-    if (line.k !== "+") old.push(line.t);
-    if (line.k !== "-") now.push(line.t);
-  }
-  return { old: joined(old), new: joined(now) };
-}
-
-function joined(lines: readonly string[]): string {
-  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
-}
-
-/**
- * The index in `lines` of a place in the drawn view: by its new side's
- * number, else its old side's (an inline diff gives both where a line has
- * them), else, in a `codeView`, by the line itself (every line is the new
- * side's then).
- */
-export function lineIndex(lines: readonly ViewLine[], pos: ViewPos, code: boolean): number {
-  const index = code
-    ? lines.findIndex((line) => line.n === pos.line)
-    : pos.new !== undefined
-      ? lines.findIndex((line) => line.n === pos.new)
-      : pos.old !== undefined
-        ? lines.findIndex((line) => line.o === pos.old)
-        : -1;
-  if (index < 0) throw new Error(`line ${String(pos.line)} of the view is not in the file`);
-  return index;
-}
+import type { Comment, ReviewFile, Scope, ViewLine } from "../machine/protocol.js";
 
 /** What a comment is on: a side and its numbers, and the lines quoted as a diff. */
 export interface Range {
@@ -115,67 +81,9 @@ export function submittedMessage(
   });
 }
 
-export const STATUS_WORD: Readonly<Record<FileStatus, string>> = {
-  A: "追加",
-  M: "変更",
-  D: "削除",
-  R: "名前変更",
-  C: "コピー",
-  T: "種別変更",
-  U: "競合",
-};
-
-/** The file's status as the list says it; an untracked file is 未追跡. */
-export function statusWord(file: ReviewFile): string {
-  return file.untracked === true ? "未追跡" : STATUS_WORD[file.status];
-}
-
 /** Whether the file is still to view: never marked, or changed since. */
 export function toView(file: ReviewFile): boolean {
   return file.viewed !== "viewed";
-}
-
-function compare(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/**
- * The paths in the order the list draws them (`std/pages`' tree model):
- * as paths, sorted; as a tree, each folder's folders before its files,
- * each sorted by name.
- */
-export function listOrder(paths: readonly string[], mode: "tree" | "paths"): string[] {
-  if (mode === "paths") return [...paths].sort(compare);
-  return [...paths].sort((a, b) => {
-    const x = a.split("/");
-    const y = b.split("/");
-    for (let i = 0; ; i += 1) {
-      const xFile = i === x.length - 1;
-      const yFile = i === y.length - 1;
-      if (x[i] !== y[i] || xFile || yFile) {
-        if (xFile !== yFile) return xFile ? 1 : -1;
-        return compare(x[i]!, y[i]!);
-      }
-    }
-  });
-}
-
-/** The indices in `lines` where a run of changed lines starts. */
-export function changeStarts(lines: readonly ViewLine[]): number[] {
-  const starts: number[] = [];
-  lines.forEach((line, index) => {
-    if (line.k !== " " && (index === 0 || lines[index - 1]!.k === " ")) starts.push(index);
-  });
-  return starts;
-}
-
-/** The scope as the toolbar names it. */
-export function scopeName(scope: Scope): string {
-  return scope.kind === "branch"
-    ? "ブランチ"
-    : scope.kind === "uncommitted"
-      ? "未コミット"
-      : `指定 ${scope.revision}`;
 }
 
 export function sameScope(a: Scope, b: Scope): boolean {

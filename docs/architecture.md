@@ -226,10 +226,14 @@ else.
   Node) is the page in the right area (レビュー): one `ReviewPage` per
   Workspace's page (`review.ts`), each reaching that Workspace's `machine`
   part (`part("machine", { workspace })`), following while shown
-  (`follow`/`unfollow`, `review.changed`); its tree is `render.ts`'s (the
-  toolbar, the file list through `std/pages`, the file as an inline
-  `diffView` built from the core's view, a `codeView` for a file with no
-  change, the comments as threads, the composer); the messages to the
+  (`follow`/`unfollow`, `review.changed`); its tree is one `frame` of the
+  extension's `page/` (the standalone viewer's layout, keys and feel: the
+  file tree, the inline or side-by-side diff, the comments panel, the
+  composer, the finder and the search, with the viewer's `highlight.js`
+  copied in by `scripts/devhub-extension.sh`), which asks the `ui` part
+  for everything over the frame's messages (`frame.ts`: the requests, the
+  events, the snapshot) and draws in DevHub's theme and the Editor's font
+  (`ui.theme()`, followed live); the messages to the
   Agent are worded by the extension's settings (`review_comment`,
   `review_submitted`, `review_question`) and sent with `agents.send`.
 

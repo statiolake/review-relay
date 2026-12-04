@@ -1,6 +1,8 @@
 # Review Relay for DevHub
 
-The extension's parts: `src/machine` runs the core, `src/ui` draws the review.
+The extension's parts: `src/machine` runs the core; `src/ui` serves the
+review page, `page/` (the standalone viewer's UI in a DevHub frame,
+speaking `src/ui/frame.ts`'s messages).
 
 - **Bundle** (CI and the release): `scripts/devhub-bundle.sh` builds `dist/`
   with esbuild alone; `@devhub/api` stays external, so no token and no
