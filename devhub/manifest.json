@@ -23,6 +23,7 @@
       "capabilities": [
         "page",
         "ui.read",
+        "ui.notify",
         "links",
         "agents.send",
         "editor.read",
