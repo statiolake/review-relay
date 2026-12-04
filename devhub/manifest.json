@@ -1,8 +1,8 @@
 {
   "name": "review",
   "title": "Review Relay",
-  "version": "0.5.1",
-  "apiVersion": 1,
+  "version": "0.6.0",
+  "apiVersion": 2,
   "activation": [
     "page"
   ],
@@ -53,16 +53,19 @@
   "settings": {
     "review_comment": {
       "type": "string",
+      "scope": "person",
       "default": "マスターより: レビューコメント ({ROOT}):\n{COMMENT}\nこれに沿って直してください。",
       "description": "A comment sent on its own to the Agent beside the area; {ROOT} the Workspace's folder, {COMMENT} the comment with its lines"
     },
     "review_submitted": {
       "type": "string",
+      "scope": "person",
       "default": "マスターより: レビュー ({ROOT}、コメント {COUNT} 件):\n{SUMMARY}{COMMENTS}\nこれに沿って直してください。",
       "description": "The review, its pending comments sent together; {ROOT}, {COUNT}, {SUMMARY} (the overall comment and a blank line, or nothing), {COMMENTS}"
     },
     "review_question": {
       "type": "string",
+      "scope": "person",
       "default": "マスターより: コードについての質問 ({ROOT}):\n{COMMENT}\n答えてください。質問なので、頼まれない限りコードは変えないでください。",
       "description": "A question about lines of code, sent at once; {ROOT}, {COMMENT}"
     }
