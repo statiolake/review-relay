@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@devhub/api": "github:statiolake/devhub#d23815587921cc4183a6fd7dcc2e300281cd311b&path:/packages/extension-api",
+    "@devhub/api": "github:statiolake/devhub#f47519ceee0c1d6a64cc5d19de69fef5622b1d62&path:/packages/extension-api",
     "@types/node": "^22.20.7",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
