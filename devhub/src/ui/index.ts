@@ -45,6 +45,14 @@ const part: PartModule = {
       await review.followEditor(true);
       review.reveal();
     });
+    // 差分を開く, a task entry (manifest `command.task`): the task's
+    // Workspace shown with this page, beside the task's Agent.
+    ctx.commands.register("open", async (_args, context) => {
+      const workspace = context?.task.workspace;
+      if (workspace === undefined)
+        throw new Error("差分を開く runs on a task with an open Workspace");
+      await ctx.pages.show(workspace);
+    });
     // A file link beside an Agent: in the review, at its line.
     ctx.links.handleFile(async (workspace, file, line) => {
       const review = pages.get(workspace.id);

@@ -8,12 +8,14 @@
 import type { ExtensionContext, Json } from "@devhub/api";
 import { watchFolder, watchGit } from "@devhub/api/std/watch";
 import { Core, programOf } from "./core.js";
+import { importFromDevHub } from "./devhubImport.js";
 import { Follower } from "./follow.js";
 import {
   MACHINE,
   UI,
   type Changed,
   type FilesAnswer,
+  type ImportAnswer,
   type Mark,
   type Scope,
 } from "./protocol.js";
@@ -121,15 +123,30 @@ export function activate(ctx: ExtensionContext): void {
     await core.request("DELETE", scopedPath("/v1/reviewed", parseScope(scope)));
     await follower.changed();
   });
+  const importMarks = async (scope: Scope, given: Json): Promise<ImportAnswer> =>
+    (await core.request("POST", scopedPath("/v1/reviewed/import", scope), {
+      marks: given,
+    })) as ImportAnswer;
   ctx.handle(MACHINE.importMarks, async (scope, given) => {
-    const answer = await core.request(
-      "POST",
-      scopedPath("/v1/reviewed/import", parseScope(scope)),
-      { marks: given },
-    );
+    const answer = await importMarks(parseScope(scope), given);
     await follower.changed();
-    return answer as Json;
+    return answer as unknown as Json;
   });
+  // DevHub's built-in tab's marks, once (`devhubImport.ts`).
+  importFromDevHub({
+    storage: workspace.storage,
+    importMarks: (scope, given) => importMarks(scope, given as Json),
+    log: ctx.log,
+  }).then(
+    async (imported) => {
+      if (imported) await follower.changed();
+    },
+    (error: unknown) => {
+      ctx.log.error(
+        `DevHub's viewed marks were not imported: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+  );
   ctx.handle(MACHINE.follow, async (scope) => {
     said = undefined;
     await follower.follow(parseScope(scope));

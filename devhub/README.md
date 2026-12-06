@@ -14,3 +14,16 @@ speaking `src/ui/frame.ts`'s messages).
 - **Commands**: the palette's "Review: Open Current File" (`command.palette`
   in `manifest.json`), run with the Editor's current file and cursor
   (`ui.active`).
+- **Task entry**: 差分を開く (`d`), `command.task` in `manifest.json`, on
+  DevHub's task popover and palette for a task with an open Workspace: the
+  `open` subcommand shows that Workspace with this page (`pages.show`).
+- **From DevHub's built-in tab**: DevHub converts its `review.json` into
+  this extension's Workspace storage once (DevHub's `docs/review.md`, "From
+  the Review tab"): the state under `review`, and the viewed marks under
+  `devhub-import`, which the machine part gives to the core's import when it
+  starts (`src/machine/devhubImport.ts`) and then empties, keeping only a
+  diff to try again (the core not answering); a diff the core refuses and a
+  path whose blob git no longer has are dropped and logged. DevHub then
+  deletes `refs/devhub-review/<id>` and the key.
+- **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`) with
+  `command.task` and `pages.show`; this release needs a DevHub that has them.

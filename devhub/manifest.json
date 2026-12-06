@@ -1,7 +1,7 @@
 {
   "name": "review",
   "title": "Review Relay",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "apiVersion": 2,
   "activation": [
     "page"
@@ -10,6 +10,9 @@
     "part": "ui",
     "palette": [
       { "id": "file", "title": "Review: Open Current File" }
+    ],
+    "task": [
+      { "id": "open", "title": "差分を開く", "key": "d", "when": { "taskHas": "workspace" } }
     ]
   },
   "page": {
