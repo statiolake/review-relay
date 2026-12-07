@@ -3,7 +3,7 @@
  * comment's range and quote from the view's lines, the messages to the
  * Agent, and what is still to view.
  */
-import type { Comment, ReviewFile, Scope, ViewLine } from "../machine/protocol.js";
+import type { Comment, ElementComment, ReviewFile, Scope, ViewLine } from "../machine/protocol.js";
 
 /** What a comment is on: a side and its numbers, and the lines quoted as a diff. */
 export interface Range {
@@ -46,6 +46,23 @@ export function commentText(comment: Comment): string {
   ].join("\n");
 }
 
+/**
+ * One comment on an element of DevHub's browser as the message carries it:
+ * marked as an element, with what finds it again (the page, the selector,
+ * the XPath, what it says), then what was said.
+ */
+export function elementText(comment: ElementComment): string {
+  const { element } = comment;
+  const said = element.text === "" ? "" : ` "${element.text}"`;
+  return [
+    `- ブラウザの要素: <${element.tag}>${said}`,
+    `  - ページ: ${element.url}${element.title === "" ? "" : ` (${element.title})`}`,
+    `  - CSS セレクタ: \`${element.selector}\``,
+    `  - XPath: \`${element.xpath}\``,
+    comment.body.trim(),
+  ].join("\n");
+}
+
 /** The extension's settings that word the messages (`manifest.json`). */
 export interface Texts {
   readonly review_comment: string;
@@ -65,19 +82,25 @@ export function commentMessage(texts: Texts, root: string, comment: Comment): st
   });
 }
 
-/** The review: its summary and every pending comment in it. */
+/** A comment on an element sent on its own. */
+export function elementMessage(texts: Texts, root: string, comment: ElementComment): string {
+  return fill(texts.review_comment, { ROOT: root, COMMENT: elementText(comment) });
+}
+
+/** The review: its summary and every pending comment in it, those on lines, then those on elements. */
 export function submittedMessage(
   texts: Texts,
   root: string,
   summary: string,
   comments: readonly Comment[],
+  elements: readonly ElementComment[],
 ): string {
   const said = summary.trim();
   return fill(texts.review_submitted, {
     ROOT: root,
-    COUNT: String(comments.length),
+    COUNT: String(comments.length + elements.length),
     SUMMARY: said === "" ? "" : `${said}\n\n`,
-    COMMENTS: comments.map(commentText).join("\n\n"),
+    COMMENTS: [...comments.map(commentText), ...elements.map(elementText)].join("\n\n"),
   });
 }
 

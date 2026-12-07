@@ -56,7 +56,8 @@ describe("DevHub's converted state", () => {
         },
       ],
     };
-    expect(parseState(written)).toEqual(written);
+    // It has no comments on elements, which came after it: read as none.
+    expect(parseState(written)).toEqual({ ...written, elements: [] });
   });
 });
 

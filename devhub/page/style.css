@@ -358,3 +358,14 @@ body { container: page / inline-size; }
 .pop-item:focus-visible { outline-offset: -2px; }
 .pop-composer { padding: 4px 12px 10px 30px; }
 .pop-composer textarea { min-height: 56px; }
+
+/* ---- Comments on elements of DevHub's browser ---- */
+.element-composer {
+  margin: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg);
+  font: 13px/1.5 var(--ui);
+}
+.element-composer .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.element-composer .element-where { font-size: 12px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.element-composer textarea { min-height: 56px; }
+.thread-item .element-tag { font-family: var(--mono, monospace); }
+.thread-item.element-item .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

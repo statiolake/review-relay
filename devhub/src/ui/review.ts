@@ -11,7 +11,10 @@ import {
   MACHINE,
   type Changed,
   type Comment,
+  type ElementComment,
   type FilesAnswer,
+  parseElement,
+  type PickedElement,
   type ReviewState,
   type Scope,
   type ViewAnswer,
@@ -25,7 +28,15 @@ import {
   type Layout,
   type Snapshot,
 } from "./frame.js";
-import { commentMessage, rangeOf, sameScope, submittedMessage, toView, type Texts } from "./lines.js";
+import {
+  commentMessage,
+  elementMessage,
+  rangeOf,
+  sameScope,
+  submittedMessage,
+  toView,
+  type Texts,
+} from "./lines.js";
 import { absoluteIn, relativeTo, type EditorAt } from "./navigate.js";
 
 /** What the page reaches outside itself; the part's context in `index.ts`, fakes in the tests. */
@@ -53,6 +64,14 @@ export interface ReviewIo {
    * as a pill that is not a link.
    */
   readonly openLink: ((url: string) => Promise<void>) | undefined;
+  /**
+   * The person picks an element of the page in front of the Workspace's
+   * browser in DevHub (`browser.pickElement`); `undefined` when they picked
+   * none.
+   */
+  pickElement(): Promise<PickedElement | undefined>;
+  /** Shows the review's page in its Workspace again (`pages.show`), as after a pick in DevHub's browser. */
+  showPage(): Promise<void>;
   readonly log: Log;
 }
 
@@ -81,6 +100,13 @@ export class ReviewPage {
   #files: FilesAnswer | undefined;
   #error: string | undefined;
   #summary = "";
+  /**
+   * The element the person picked whose comment is not written yet. The
+   * part keeps it, not the frame: DevHub shows its browser for the pick,
+   * and the frame, which may be drawn anew when its page is shown again,
+   * opens the composer from the snapshot.
+   */
+  #picked: PickedElement | undefined;
   #layout: Layout | undefined;
   #agent: { readonly id: string; readonly name: string } | undefined;
   #shown = false;
@@ -200,8 +226,9 @@ export class ReviewPage {
         },
       );
     };
-    // Reads go at once; changes wait for the one before.
-    if (request.op === "hello" || request.op === "view") {
+    // Reads go at once, and a pick, which waits on the person; changes
+    // wait for the one before.
+    if (request.op === "hello" || request.op === "view" || request.op === "pickElement") {
       answer(this.handle(request.op, request.args));
       return;
     }
@@ -254,6 +281,7 @@ export class ReviewPage {
         await this.#save({
           ...state,
           comments: state.comments.map((one) => (one.id === id ? { ...one, body } : one)),
+          elements: state.elements.map((one) => (one.id === id ? { ...one, body } : one)),
         });
         this.#snapshot();
         return null;
@@ -261,12 +289,24 @@ export class ReviewPage {
       case "delete": {
         const id = whole(args.id, "id", 1);
         this.#commentById(id);
-        await this.#save({ ...state, comments: state.comments.filter((one) => one.id !== id) });
+        await this.#save({
+          ...state,
+          comments: state.comments.filter((one) => one.id !== id),
+          elements: state.elements.filter((one) => one.id !== id),
+        });
         this.#snapshot();
         return null;
       }
       case "deleteComments":
-        await this.#save({ ...state, comments: [] });
+        await this.#save({ ...state, comments: [], elements: [] });
+        this.#snapshot();
+        return null;
+      case "pickElement":
+        return await this.#pickElement();
+      case "elementComment":
+        return await this.#elementComment(args);
+      case "dropPicked":
+        this.#picked = undefined;
         this.#snapshot();
         return null;
       case "summary":
@@ -315,6 +355,8 @@ export class ReviewPage {
       onlyUnviewed: state.onlyUnviewed,
       mode: state.mode,
       comments: state.comments,
+      elements: state.elements,
+      picked: this.#picked ?? null,
       summary: this.#summary,
       layout: this.#layout,
       agent:
@@ -382,8 +424,10 @@ export class ReviewPage {
     )) as unknown as ViewAnswer;
   }
 
-  #commentById(id: number): Comment {
-    const comment = this.#state!.comments.find((one) => one.id === id);
+  #commentById(id: number): Comment | ElementComment {
+    const state = this.#state!;
+    const comment =
+      state.comments.find((one) => one.id === id) ?? state.elements.find((one) => one.id === id);
     if (comment === undefined) throw new Error(`コメント ${String(id)} はありません。`);
     return comment;
   }
@@ -505,22 +549,74 @@ export class ReviewPage {
     return this.#agent;
   }
 
+  /**
+   * The person picks an element in DevHub's browser for a comment: DevHub
+   * shows its browser for the pick, and the page is shown again after,
+   * picked or not. The element picked is kept until its comment is written
+   * or dropped (the snapshot's `picked`). Answers it, or `null` when none
+   * was picked.
+   */
+  async #pickElement(): Promise<Json> {
+    let picked: PickedElement | undefined;
+    try {
+      picked = await this.#io.pickElement();
+    } catch (error) {
+      // The pick's refusal is the answer; showing the page again failing is said on its own.
+      void this.#io.showPage().catch((shown: unknown) => this.#fail(shown));
+      throw error;
+    }
+    if (picked !== undefined) {
+      this.#picked = picked;
+      this.#snapshot();
+    }
+    await this.#io.showPage();
+    return (picked ?? null) as unknown as Json;
+  }
+
+  /**
+   * A new comment on an element the person picked: kept pending in review
+   * mode, sent at once in single mode. Answers the Agent's name when it was
+   * sent.
+   */
+  async #elementComment(args: Readonly<Record<string, Json>>): Promise<Json> {
+    const state = this.#state!;
+    const element = parseElement(args.element, "element");
+    const body = text(args.body, "body");
+    if (body.trim() === "") throw new Error("何も書かれていません。");
+    const comment: ElementComment = { id: state.nextId, element, body, state: "pending" };
+    const now = state.mode === "single";
+    let kept = comment;
+    if (now) {
+      const agent = await this.#recipient();
+      await this.#io.send(agent.id, elementMessage(this.#io.texts(), this.#root, comment));
+      kept = { ...comment, state: "sent", sentAt: Date.now() };
+    }
+    await this.#save({ ...state, nextId: state.nextId + 1, elements: [...state.elements, kept] });
+    this.#picked = undefined;
+    this.#snapshot();
+    return now ? this.#agent!.name : null;
+  }
+
   /** The review: the overall comment and every pending comment, sent as one message. Answers the Agent's name. */
   async #submit(): Promise<Json> {
     const state = this.#state!;
     const pending = state.comments.filter((one) => one.state === "pending");
-    if (pending.length === 0 && this.#summary.trim() === "") {
+    const elements = state.elements.filter((one) => one.state === "pending");
+    if (pending.length === 0 && elements.length === 0 && this.#summary.trim() === "") {
       throw new Error("送るコメントがありません。");
     }
     const agent = await this.#recipient();
     await this.#io.send(
       agent.id,
-      submittedMessage(this.#io.texts(), this.#root, this.#summary, pending),
+      submittedMessage(this.#io.texts(), this.#root, this.#summary, pending, elements),
     );
     const at = Date.now();
     await this.#save({
       ...state,
       comments: state.comments.map((one) =>
+        one.state === "pending" ? { ...one, state: "sent", sentAt: at } : one,
+      ),
+      elements: state.elements.map((one) =>
         one.state === "pending" ? { ...one, state: "sent", sentAt: at } : one,
       ),
     });

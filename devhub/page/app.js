@@ -24,6 +24,8 @@ const state = {
   filesError: null,   // the core's refusal of the scope, else null
   filesKey: '',
   comments: [],
+  elements: [],       // ElementComment[]: comments on elements of DevHub's browser's pages
+  elementComposer: null, // {kind: 'new', element} | {kind: 'edit', commentId} while writing one
   selected: null,     // path shown in #content
   view: null,         // ViewAnswer for `selected`
   renderedKey: '',    // what #content currently shows
@@ -293,6 +295,8 @@ function takeSnapshot(snapshot) {
   const scopeChanged = state.snapshot && JSON.stringify(state.snapshot.scope) !== JSON.stringify(snapshot.scope);
   state.snapshot = snapshot;
   state.comments = snapshot.comments;
+  state.elements = snapshot.elements;
+  takePicked(snapshot.picked);
   if (document.activeElement !== $('#overall') && !overallComposing) {
     $('#overall').value = snapshot.summary;
     overallSent = snapshot.summary;
@@ -380,7 +384,7 @@ function renderTools() {
   }
   $('#only-unviewed').classList.toggle('active', snapshot.onlyUnviewed);
   $('#mode').value = snapshot.mode;
-  const pending = state.comments.filter(c => c.state === 'pending').length;
+  const pending = [...state.comments, ...state.elements].filter(c => c.state === 'pending').length;
   const submitLabel = pending ? `レビューを送信 (${pending})` : 'レビューを送信';
   $('#submit-review').textContent = submitLabel;
   $('#header-submit').textContent = submitLabel;
@@ -945,12 +949,12 @@ const sortedComments = () => [...roots()].sort((a, b) => a.path.localeCompare(b.
 
 function renderThreads() {
   const all = sortedComments();
-  const counts = { all: all.length, pending: 0, sent: 0 };
-  for (const root of all) counts[root.state]++;
+  const counts = { all: all.length + state.elements.length, pending: 0, sent: 0 };
+  for (const root of [...all, ...state.elements]) counts[root.state]++;
   const count = $('#comments-count');
-  count.textContent = all.length ? String(all.length) : '';
+  count.textContent = counts.all ? String(counts.all) : '';
   count.classList.toggle('pending', counts.pending > 0);
-  $('#comments-button').setAttribute('aria-label', `コメント一覧 (${all.length} 件、保留中 ${counts.pending} 件)`);
+  $('#comments-button').setAttribute('aria-label', `コメント一覧 (${counts.all} 件、保留中 ${counts.pending} 件)`);
   if (!$('#comments-pop').hidden) renderPop();
   for (const button of document.querySelectorAll('#thread-filter button')) {
     button.classList.toggle('active', button.dataset.filter === state.threadFilter);
@@ -958,7 +962,7 @@ function renderThreads() {
   }
   const shown = all.filter(inFilter);
 
-  const rows = [];
+  const rows = elementRows(state.elements.filter(inFilter), false);
   let currentPath = null;
   for (const root of shown) {
     if (root.path !== currentPath) {
@@ -987,12 +991,161 @@ function renderThreads() {
       el('button', { class: 'square danger-text', title: '削除', onclick: event => { event.stopPropagation(); removeComment(root.id); } }, icon('trash')))));
   }
   if (rows.length === 0) {
-    rows.push(all.length
+    rows.push(counts.all
       ? el('div', { class: 'empty' }, 'この絞り込みにコメントはありません。')
-      : el('div', { class: 'empty' }, el('strong', {}, 'コメントはまだありません'), '行で a を押すか、行番号をクリックしてコメントします。'));
+      : el('div', { class: 'empty' }, el('strong', {}, 'コメントはまだありません'), EMPTY_HINT));
   }
-  $('#threads').replaceChildren(...rows);
+  const focus = composerFocus(elementText);
+  // The element's composer is in the popover while the page is narrow.
+  $('#threads').replaceChildren(...(narrow() ? rows : withElementComposer(rows)));
+  restoreFocus(elementText, focus);
 }
+
+const EMPTY_HINT = '行で a を押すか、行番号をクリックしてコメントします。DevHub のブラウザの要素には「要素」から。';
+
+// ---- Comments on elements of DevHub's browser ---------------------------------
+// The person picks an element of the page in front of the Workspace's browser
+// in DevHub (`pickElement`: DevHub shows its browser, highlights what is under
+// the pointer, and answers the element clicked), then writes what to change
+// about it here. It goes with the review as the comments on lines do.
+
+/** What an element is, in a line: its tag and what it says. */
+const elementLabel = element => `<${element.tag}>${element.text === '' ? '' : ` ${element.text}`}`;
+const elementOf = id => state.elements.find(c => c.id === id);
+
+/** The rows of comments on elements, under their own head; `inPop` for the popover's. */
+function elementRows(comments, inPop) {
+  if (comments.length === 0) return [];
+  const rows = [el('div', { class: 'group-head', title: 'DevHub のブラウザの要素' }, 'ブラウザの要素')];
+  for (const root of comments) {
+    const edit = () => startElementComposer({ kind: 'edit', commentId: root.id });
+    rows.push(el('div', {
+      class: `thread-item element-item${inPop ? ' pop-item' : ''} ${root.state}`,
+      'data-element': root.id,
+      title: `${STATE_LABEL[root.state]}\n${root.element.url}\n${root.element.selector}\n\n${root.body}`,
+      tabindex: '0', role: 'button',
+      onclick: () => { if (root.state === 'pending') edit(); },
+      onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget && root.state === 'pending') { event.preventDefault(); event.stopPropagation(); edit(); } },
+    },
+    el('div', { class: 'title' },
+      el('span', { class: 'dot' }, '●'),
+      el('span', { class: 'lines element-tag' }, `<${root.element.tag}>`),
+      el('span', { class: 'preview' }, root.body.split('\n')[0])),
+    el('div', { class: 'sub' },
+      `要素 · ${STATE_LABEL[root.state]}${root.sentAt === undefined ? '' : ` ${formatTime(root.sentAt)}`} · ${root.element.text || root.element.selector}`),
+    el('div', { class: 'hover-actions' },
+      root.state === 'pending' && el('button', {
+        class: 'square', title: '編集', 'data-action': 'edit',
+        onclick: event => { event.stopPropagation(); edit(); },
+      }, icon('edit')),
+      el('button', { class: 'square danger-text', title: '削除', 'data-action': 'delete', onclick: event => { event.stopPropagation(); removeComment(root.id); } }, icon('trash')))));
+  }
+  return rows;
+}
+
+const elementText = el('textarea', { spellcheck: 'false', placeholder: 'この要素についてエージェントに見てほしいこと' });
+const elementComposerEl = el('div', { class: 'composer element-composer' },
+  el('div', { class: 'title' }),
+  el('div', { class: 'element-where' }),
+  elementText,
+  el('div', { class: 'actions' },
+    el('span', { class: 'hint' }, ...keycaps(commandNotation('CR')), ' で送信 · ', ...keycaps('<Esc>'), ' でやめる'),
+    el('button', { class: 'ghost', onclick: () => closeElementComposer() }, 'やめる'),
+    el('button', { class: 'primary', onclick: () => submitElementComposer() })));
+elementText.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Enter' && commandKey(event)) { event.preventDefault(); submitElementComposer(); }
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeElementComposer(); }
+});
+
+/** The rows, the element's composer first while one is written. */
+function withElementComposer(rows) {
+  return state.elementComposer ? [elementComposerEl, ...rows] : rows;
+}
+
+function composerFocus(text) {
+  return document.activeElement === text ? { start: text.selectionStart, end: text.selectionEnd } : null;
+}
+
+function restoreFocus(text, focus) {
+  if (!focus || !text.isConnected) return;
+  text.focus();
+  text.setSelectionRange(focus.start, focus.end);
+}
+
+/**
+ * Has the person pick an element in DevHub's browser, then write about it.
+ * The part keeps what was picked and says it in the snapshot (`picked`),
+ * which opens the composer: this page may be drawn anew while DevHub shows
+ * its browser.
+ */
+async function pickElement() {
+  const element = await api('pickElement');
+  if (element === null) toast('要素は選ばれませんでした。');
+}
+
+/** The snapshot's element picked and not written about yet: its composer open, or closed when there is none. */
+function takePicked(picked) {
+  const composer = state.elementComposer;
+  if (picked === null) {
+    if (composer?.kind === 'new') {
+      state.elementComposer = null;
+      elementText.value = '';
+    }
+    return;
+  }
+  if (composer?.kind === 'new' && JSON.stringify(composer.element) === JSON.stringify(picked)) return;
+  startElementComposer({ kind: 'new', element: picked });
+}
+
+function startElementComposer(composer) {
+  const element = composer.kind === 'new' ? composer.element : elementOf(composer.commentId).element;
+  state.elementComposer = composer;
+  elementComposerEl.querySelector('.title').textContent = composer.kind === 'new'
+    ? `要素へのコメント: ${elementLabel(element)}`
+    : `要素へのコメントを編集: ${elementLabel(element)}`;
+  const where = elementComposerEl.querySelector('.element-where');
+  where.textContent = element.url;
+  where.title = `${element.url}\n${element.selector}`;
+  elementComposerEl.querySelector('.primary').textContent = composer.kind === 'edit'
+    ? '保存'
+    : state.snapshot.mode === 'review' ? 'レビューに追加' : '単発で送る';
+  elementText.value = composer.kind === 'new' ? '' : elementOf(composer.commentId).body;
+  if (narrow() && $('#comments-pop').hidden) openPop();
+  document.body.classList.remove('panel-hidden');
+  renderThreads();
+  elementText.focus();
+}
+
+/** Stops writing; the element of a new comment is dropped (the part keeps it until then). */
+function closeElementComposer() {
+  dropPicked();
+  renderThreads();
+}
+
+function dropPicked() {
+  if (state.elementComposer?.kind === 'new') void api('dropPicked');
+  state.elementComposer = null;
+  elementText.value = '';
+}
+
+async function submitElementComposer() {
+  const composer = state.elementComposer;
+  const body = elementText.value;
+  if (!composer || !body.trim()) return;
+  if (composer.kind === 'new') {
+    const sentTo = await api('elementComment', { element: composer.element, body });
+    if (sentTo !== null) toast(`${sentTo} に送りました。`);
+  } else {
+    await api('edit', { id: composer.commentId, body });
+  }
+  // Only discard the text once the part has it (and has let go of the element).
+  state.elementComposer = null;
+  elementText.value = '';
+  renderThreads();
+}
+
+$('#pick-element').addEventListener('click', pickElement);
 
 for (const button of document.querySelectorAll('#thread-filter button')) {
   button.addEventListener('click', () => {
@@ -1280,6 +1433,7 @@ const ICONS = {
   paths: '<path d="M3 4h10M3 8h10M3 12h10"/>',
   editor: '<path d="M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.75 9.5v3.75h-9v-9H6.5"/>',
   comments: '<path d="M2.75 3.25h10.5v7.5H8.25l-3 2.5v-2.5h-2.5z"/>',
+  pick: '<path d="M6.5 13.25H3.25a.5.5 0 0 1-.5-.5v-9.5a.5.5 0 0 1 .5-.5h9.5a.5.5 0 0 1 .5.5V6.5"/><path d="m8.25 8.25 5 1.75-2.25 1-1 2.25z"/>',
   reply: '<path d="M6.5 4.25 3 7.75l3.5 3.5M3 7.75h6.25A3.75 3.75 0 0 1 13 11.5v.75"/>',
   agent: '<rect x="2.75" y="5" width="10.5" height="8" rx="2"/><path d="M8 5V2.75"/><circle cx="6" cy="9" r=".75" fill="currentColor" stroke="none"/><circle cx="10" cy="9" r=".75" fill="currentColor" stroke="none"/>',
 };
@@ -1852,7 +2006,7 @@ popText.addEventListener('keydown', event => {
 });
 
 function renderPop() {
-  const rows = [];
+  const rows = elementRows(state.elements, true);
   let currentPath = null;
   for (const root of sortedComments()) {
     if (root.path !== currentPath) {
@@ -1887,14 +2041,13 @@ function renderPop() {
   }
   if (pop.reply !== null && !commentOf(pop.reply)) pop.reply = null;
   if (rows.length === 0) {
-    rows.push(el('div', { class: 'empty' }, el('strong', {}, 'コメントはまだありません'), '行で a を押すか、行番号をクリックしてコメントします。'));
+    rows.push(el('div', { class: 'empty' }, el('strong', {}, 'コメントはまだありません'), EMPTY_HINT));
   }
-  const focus = document.activeElement === popText ? { start: popText.selectionStart, end: popText.selectionEnd } : null;
-  $('#pop-list').replaceChildren(...rows);
-  if (focus && popComposer.isConnected) {
-    popText.focus();
-    popText.setSelectionRange(focus.start, focus.end);
-  }
+  const focus = composerFocus(popText);
+  const elementFocus = composerFocus(elementText);
+  $('#pop-list').replaceChildren(...withElementComposer(rows));
+  restoreFocus(popText, focus);
+  restoreFocus(elementText, elementFocus);
 }
 
 /** Puts the popover under its button, the arrow at the button's middle, inside the page. */
@@ -1926,6 +2079,7 @@ function closePop() {
   if ($('#comments-pop').hidden) return;
   pop.reply = null;
   popText.value = '';
+  dropPicked();
   $('#comments-pop').hidden = true;
   $('#comments-button').setAttribute('aria-expanded', 'false');
   $('#comments-button').classList.remove('active');
@@ -1973,7 +2127,7 @@ async function submitPopReply() {
 
 /** Keys while the popover is open: Esc closes it, j / k (and the arrows) move between comments. */
 function popKey(event) {
-  if (event.target === popText || (typing() && event.key !== 'Escape')) return false;
+  if (event.target === popText || event.target === elementText || (typing() && event.key !== 'Escape')) return false;
   if (event.key === 'Escape') {
     event.preventDefault();
     closePop();
@@ -2195,10 +2349,12 @@ document.addEventListener('keydown', event => {
   applyTheme(hello.theme);
   state.snapshot = hello.snapshot;
   state.comments = hello.snapshot.comments;
+  state.elements = hello.snapshot.elements;
   $('#overall').value = overallSent = hello.snapshot.summary;
   state.ready = true;
   renderTools();
   renderThreads();
+  takePicked(hello.snapshot.picked);
   takeFiles(hello);
   renderView();
   for (const message of early.splice(0)) told(message);

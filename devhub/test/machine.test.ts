@@ -358,6 +358,47 @@ describe("the machine part", () => {
       ],
     };
     expect(await part.call("state.set", state as unknown as Json)).toEqual(state);
+    // Comments on elements are kept with the rest, one id count for both.
+    const withElements: ReviewState = {
+      ...state,
+      nextId: 4,
+      elements: [
+        {
+          id: 3,
+          element: {
+            url: "https://app.example.test/",
+            title: "App",
+            selector: "#save",
+            xpath: "/html/body/button",
+            tag: "button",
+            text: "Save",
+            box: { x: 1, y: 2, width: 3, height: 4 },
+          },
+          body: "here",
+          state: "sent",
+          sentAt: 9,
+        },
+      ],
+    };
+    expect(await part.call("state.set", withElements as unknown as Json)).toEqual(withElements);
+    await expect(
+      part.call("state.set", { ...withElements, nextId: 3 } as unknown as Json),
+    ).rejects.toThrow("the review's state: nextId must be above every comment's id (3)");
+    await expect(
+      part.call("state.set", {
+        ...withElements,
+        elements: [{ ...withElements.elements[0], id: 2 }],
+      } as unknown as Json),
+    ).rejects.toThrow("the review's state: comments' id 2 must be used once");
+    await expect(
+      part.call("state.set", {
+        ...withElements,
+        elements: [{ ...withElements.elements[0], element: { tag: "button" } }],
+      } as unknown as Json),
+    ).rejects.toThrow("the review's state: elements[0].element.box must be an object");
+    // A state kept before comments on elements were has none.
+    const { elements: _none, ...before } = state;
+    expect(await part.call("state.set", before as unknown as Json)).toEqual(state);
     expect(part.stored.get(STATE_KEY)).toEqual(state);
     expect(await part.call<ReviewState>("state.get")).toEqual(state);
 

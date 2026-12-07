@@ -9,7 +9,7 @@
  */
 import type { Json, Storage } from "@devhub/api";
 import { parseScope } from "./scope.js";
-import type { Comment, ReviewState } from "./protocol.js";
+import { parseElement, type Comment, type ElementComment, type ReviewState } from "./protocol.js";
 
 export const STATE_KEY = "review";
 
@@ -26,6 +26,7 @@ export const INITIAL_STATE: ReviewState = {
   mode: "review",
   nextId: 1,
   comments: [],
+  elements: [],
 };
 
 type Loose = Record<string, unknown>;
@@ -80,6 +81,17 @@ function comment(value: unknown, what: string): Comment {
   };
 }
 
+function elementComment(value: unknown, what: string): ElementComment {
+  const c = record(value, what);
+  return {
+    id: count(c.id, `${what}.id`, 1),
+    element: parseElement(c.element, `the review's state: ${what}.element`),
+    body: text(c.body, `${what}.body`),
+    state: oneOf(c.state, `${what}.state`, ["pending", "sent"]),
+    ...(c.sentAt === undefined ? {} : { sentAt: count(c.sentAt, `${what}.sentAt`, 0) }),
+  };
+}
+
 /** A `ReviewState` from what was stored or sent, checked whole. */
 export function parseState(value: unknown): ReviewState {
   const s = record(value, "the value");
@@ -87,9 +99,14 @@ export function parseState(value: unknown): ReviewState {
   if (!Array.isArray(s.recent)) fail("recent", "a list of revisions");
   if (!Array.isArray(s.comments)) fail("comments", "a list");
   const comments = s.comments.map((c, index) => comment(c, `comments[${String(index)}]`));
+  // A state kept before comments on elements were is one with none.
+  if (s.elements !== undefined && !Array.isArray(s.elements)) fail("elements", "a list");
+  const elements = (s.elements ?? []).map((c: unknown, index: number) =>
+    elementComment(c, `elements[${String(index)}]`),
+  );
   const nextId = count(s.nextId, "nextId", 1);
   const used = new Set<number>();
-  for (const c of comments) {
+  for (const c of [...comments, ...elements]) {
     if (used.has(c.id)) fail(`comments' id ${String(c.id)}`, "used once");
     if (c.id >= nextId) fail("nextId", `above every comment's id (${String(c.id)})`);
     used.add(c.id);
@@ -106,6 +123,7 @@ export function parseState(value: unknown): ReviewState {
     mode: oneOf(s.mode, "mode", ["review", "single"]),
     nextId,
     comments,
+    elements,
   };
 }
 

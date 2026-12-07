@@ -44,6 +44,17 @@ const STATE: ReviewState = {
   mode: "review",
   nextId: 1,
   comments: [],
+  elements: [],
+};
+
+const ELEMENT = {
+  url: "https://app.example.test/settings",
+  title: "Settings",
+  selector: '[data-testid="save"]',
+  xpath: "/html/body/button",
+  tag: "button",
+  text: "Save",
+  box: { x: 100, y: 120, width: 140, height: 40 },
 };
 
 function file(path: string, over: Partial<ReviewFile> = {}): ReviewFile {
@@ -71,7 +82,13 @@ type Told = { type: string } & Record<string, unknown>;
 
 /** A page with its frame, a machine part and an Agent, all fakes, and what each was asked. */
 async function shown(
-  options: { files?: FilesAnswer; agent?: boolean; state?: Partial<ReviewState>; links?: boolean } = {},
+  options: {
+    files?: FilesAnswer;
+    agent?: boolean;
+    state?: Partial<ReviewState>;
+    links?: boolean;
+    picked?: typeof ELEMENT | "nothing" | "refused";
+  } = {},
 ) {
   const followed: string[] = [];
   const calls: { method: string; args: Json[] }[] = [];
@@ -87,6 +104,8 @@ async function shown(
   let files = options.files ?? filesOf(file("a.ts"));
   let frameListener: ((message: Json) => void) | undefined;
   const handlers: Record<string, () => void> = {};
+  let pagesShown = 0;
+  let picks = 0;
   const page = {
     placement: "side",
     render: (regions: readonly PageNode[]) => trees.push(regions),
@@ -158,6 +177,14 @@ async function shown(
           : async (url) => {
               followed.push(url);
             },
+      pickElement: async () => {
+        picks += 1;
+        if (options.picked === "refused") throw new Error("There is no web page in front to comment on.");
+        return options.picked === "nothing" ? undefined : (options.picked ?? ELEMENT);
+      },
+      showPage: async () => {
+        pagesShown += 1;
+      },
       log: { info: () => undefined, error: (text) => failures.push(text) },
     },
     "/work",
@@ -197,6 +224,8 @@ async function shown(
     told: (type: string) => posts.filter((one) => one.type === type),
     last: (type: string) => posts.filter((one) => one.type === type).at(-1),
     state: () => state,
+    pagesShown: () => pagesShown,
+    picks: () => picks,
     layout: () => layout,
     setFiles: (next: FilesAnswer) => {
       files = next;
@@ -429,5 +458,111 @@ describe("the review page", () => {
     await expect(t.ask("nope")).rejects.toThrow('no request "nope"');
     t.send({ hello: 1 });
     expect(t.failures.at(-1)).toMatch(/not a request/u);
+  });
+
+  it("has the person pick an element in DevHub's browser, shows the page again, and answers null when none was picked", async () => {
+    const t = await shown();
+    expect(await t.ask("pickElement")).toEqual(ELEMENT);
+    expect(t.pagesShown()).toBe(1);
+    const none = await shown({ picked: "nothing" });
+    expect(await none.ask("pickElement")).toBeNull();
+    expect(none.pagesShown()).toBe(1);
+    const refused = await shown({ picked: "refused" });
+    await expect(refused.ask("pickElement")).rejects.toThrow("There is no web page in front to comment on.");
+    expect(refused.pagesShown()).toBe(1);
+  });
+
+  it("keeps the element picked in the snapshot until its comment is written or dropped, for a frame drawn anew", async () => {
+    const t = await shown();
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { picked: null } });
+    await t.ask("pickElement");
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { picked: ELEMENT } });
+    expect(await t.ask("hello")).toMatchObject({ snapshot: { picked: ELEMENT } });
+    await t.ask("dropPicked");
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { picked: null } });
+    await t.ask("pickElement");
+    await t.ask("elementComment", { element: ELEMENT, body: "余白を詰めて" });
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { picked: null, elements: [{ body: "余白を詰めて" }] } });
+    const none = await shown({ picked: "nothing" });
+    await none.ask("pickElement");
+    await none.settle();
+    expect(none.last("snapshot")).toMatchObject({ snapshot: { picked: null } });
+  });
+
+  it("does not hold the review's changes while the person picks", async () => {
+    const t = await shown();
+    const picking = t.ask("pickElement");
+    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" })).toBeNull();
+    expect(await picking).toEqual(ELEMENT);
+  });
+
+  it("adds a comment on an element to the review, pending, and sends it with the comments on lines as one message, marked as an element", async () => {
+    const t = await shown();
+    await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" });
+    expect(await t.ask("elementComment", { element: ELEMENT, body: "余白を詰めて" })).toBeNull();
+    expect(t.sent).toEqual([]);
+    expect(t.state().elements).toEqual([{ id: 2, element: ELEMENT, body: "余白を詰めて", state: "pending" }]);
+    expect(t.state().nextId).toBe(3);
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { elements: [{ id: 2, state: "pending" }] } });
+    expect(await t.ask("submit")).toBe("Claude");
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]!.text).toBe(
+      [
+        "R (/work, 2):",
+        "- a.ts:1",
+        "```diff",
+        " a",
+        "```",
+        "一",
+        "",
+        '- ブラウザの要素: <button> "Save"',
+        "  - ページ: https://app.example.test/settings (Settings)",
+        '  - CSS セレクタ: `[data-testid="save"]`',
+        "  - XPath: `/html/body/button`",
+        "余白を詰めて",
+      ].join("\n"),
+    );
+    expect(t.state().elements.map((c) => c.state)).toEqual(["sent"]);
+    await expect(t.ask("submit")).rejects.toThrow("送るコメントがありません");
+  });
+
+  it("sends a comment on an element at once in single mode, and refuses an empty one and what is not an element", async () => {
+    const t = await shown({ state: { mode: "single" } });
+    expect(await t.ask("elementComment", { element: ELEMENT, body: "ここ" })).toBe("Claude");
+    expect(t.sent[0]!.text).toMatch(/^C \(\/work\):\n- ブラウザの要素: <button> "Save"\n {2}- ページ: https:\/\/app\.example\.test\/settings/u);
+    expect(t.state().elements[0]).toMatchObject({ state: "sent" });
+    await expect(t.ask("elementComment", { element: ELEMENT, body: " " })).rejects.toThrow("何も書かれていません");
+    await expect(
+      t.ask("elementComment", { element: { ...ELEMENT, selector: 3 }, body: "x" }),
+    ).rejects.toThrow("element.selector must be a string");
+    expect(t.state().elements).toHaveLength(1);
+  });
+
+  it("edits a pending comment on an element, refuses a sent one, and deletes them, alone or with every comment", async () => {
+    const t = await shown({
+      state: {
+        nextId: 4,
+        comments: [
+          { id: 1, path: "a.ts", side: "new", start: 1, end: 1, quote: " a", body: "line", kind: "comment", state: "pending" },
+        ],
+        elements: [
+          { id: 2, element: ELEMENT, body: "old", state: "pending" },
+          { id: 3, element: ELEMENT, body: "done", state: "sent", sentAt: 5 },
+        ],
+      },
+    });
+    await t.ask("edit", { id: 2, body: "new" });
+    expect(t.state().elements[0]!.body).toBe("new");
+    await expect(t.ask("edit", { id: 3, body: "x" })).rejects.toThrow("送信済みのコメントは編集できません。");
+    await t.ask("delete", { id: 3 });
+    expect(t.state().elements.map((c) => c.id)).toEqual([2]);
+    expect(t.state().comments.map((c) => c.id)).toEqual([1]);
+    await t.ask("deleteComments");
+    expect(t.state()).toMatchObject({ comments: [], elements: [] });
   });
 });

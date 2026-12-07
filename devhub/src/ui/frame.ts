@@ -6,7 +6,7 @@
  * the frame what changed (`FrameEvent`) without being asked.
  */
 import type { Json, Theme } from "@devhub/api";
-import type { Comment, FilesAnswer, ReviewState, Scope } from "../machine/protocol.js";
+import type { Comment, ElementComment, FilesAnswer, PickedElement, ReviewState, Scope } from "../machine/protocol.js";
 
 /** The page's one region: the frame. */
 export const FRAME_ID = "review";
@@ -26,6 +26,10 @@ export interface Snapshot {
   readonly onlyUnviewed: boolean;
   readonly mode: ReviewState["mode"];
   readonly comments: readonly Comment[];
+  /** The comments on elements of DevHub's browser's pages. */
+  readonly elements: readonly ElementComment[];
+  /** The element the person picked whose comment is not written yet (kept by the part, not stored): its composer is open. */
+  readonly picked: PickedElement | null;
   /** The review's overall comment, as written so far (kept by the part, not stored). */
   readonly summary: string;
   readonly layout: Layout;

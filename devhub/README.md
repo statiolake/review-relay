@@ -26,6 +26,21 @@ speaking `src/ui/frame.ts`'s messages).
   a closed one reopened, and a link that leads nowhere said by DevHub's own
   notice. On a DevHub without `links.open` (found by the call's presence,
   not a version) it is the same pill, not a link.
+- **Comments on an element of DevHub's browser**: 要素 (in the column's
+  foot, or the popover's on a narrow page) has DevHub show the Workspace's
+  browser and the person pick an element of the page in front with DevHub's
+  own picker (`ctx.browser.pickElement`, the `browser.pick` capability the
+  `ui` part declares); the page is shown again after, picked or not
+  (`pages.show`). The element picked is kept by the part until its comment
+  is written or stopped (the snapshot's `picked`): DevHub draws a side
+  tab's frame anew when it is shown again, and the composer opens from it.
+  What DevHub answers (the page's URL and title, a selector, an XPath, the
+  tag, its text, its box; no picture) is kept with the comment in the review's
+  state (`elements`, one id count with the comments on lines), listed under
+  ブラウザの要素, and sent as the comments on lines are: pending in the
+  review's one message, after them, each marked `ブラウザの要素` with its
+  page, CSS selector and XPath; at once in 単発で送る. They are not DevHub's
+  own browser comments: they are not in its drawer, and have no pin.
 - **Failures**: the page never catches; its global `error` and
   `unhandledrejection` listeners show each failure in its banner and handle
   it (`preventDefault`), so DevHub, which says over a frame what the frame
@@ -53,5 +68,6 @@ speaking `src/ui/frame.ts`'s messages).
   deletes `refs/devhub-review/<id>` and the key.
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`) with
   `command.task` and `pages.show`; this release needs a DevHub that has them,
-  and that knows the `links.open` capability the `ui` part declares
-  (DevHub `131de203`): an older one refuses the manifest at install.
+  and that knows the `links.open` and `browser.pick` capabilities the `ui`
+  part declares (`browser.pick`: DevHub `398846d7`): an older one refuses
+  the manifest at install.

@@ -116,6 +116,73 @@ export interface Comment {
 }
 
 /**
+ * An element of a page in DevHub's browser, as the person picked it
+ * (DevHub's `browser.pickElement`): what finds it again, nothing more.
+ */
+export interface PickedElement {
+  readonly url: string;
+  readonly title: string;
+  readonly selector: string;
+  readonly xpath: string;
+  readonly tag: string;
+  /** What it says, folded, at most 200 characters (DevHub's). */
+  readonly text: string;
+  /** Its box in the viewport, in CSS pixels, when it was picked. */
+  readonly box: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+}
+
+/**
+ * A `PickedElement` from what DevHub answered, the frame sent or was kept,
+ * checked whole; `what` names it in the refusal.
+ */
+export function parseElement(value: unknown, what: string): PickedElement {
+  const record = (one: unknown, name: string): Record<string, unknown> => {
+    if (typeof one !== "object" || one === null || Array.isArray(one))
+      throw new Error(`${name} must be an object`);
+    return one as Record<string, unknown>;
+  };
+  const text = (one: unknown, name: string): string => {
+    if (typeof one !== "string") throw new Error(`${name} must be a string`);
+    return one;
+  };
+  const number = (one: unknown, name: string): number => {
+    if (typeof one !== "number" || !Number.isFinite(one)) throw new Error(`${name} must be a number`);
+    return one;
+  };
+  const e = record(value, what);
+  const box = record(e.box, `${what}.box`);
+  return {
+    url: text(e.url, `${what}.url`),
+    title: text(e.title, `${what}.title`),
+    selector: text(e.selector, `${what}.selector`),
+    xpath: text(e.xpath, `${what}.xpath`),
+    tag: text(e.tag, `${what}.tag`),
+    text: text(e.text, `${what}.text`),
+    box: {
+      x: number(box.x, `${what}.box.x`),
+      y: number(box.y, `${what}.box.y`),
+      width: number(box.width, `${what}.box.width`),
+      height: number(box.height, `${what}.box.height`),
+    },
+  };
+}
+
+/** A comment of the person's on an element of a page in DevHub's browser. */
+export interface ElementComment {
+  readonly id: number;
+  readonly element: PickedElement;
+  readonly body: string;
+  readonly state: "pending" | "sent";
+  /** When it was sent (ms since the epoch). */
+  readonly sentAt?: number;
+}
+
+/**
  * The front-end's state of one Workspace, in `workspace.storage`
  * (`state.get`, `state.set`). The marks are the core's, not here.
  */
@@ -130,8 +197,11 @@ export interface ReviewState {
   readonly onlyUnviewed: boolean;
   /** How a comment goes: kept pending for one review, or sent at once. */
   readonly mode: "review" | "single";
+  /** The next id of a comment, on lines or on an element: one count for both. */
   readonly nextId: number;
   readonly comments: readonly Comment[];
+  /** Comments on elements of DevHub's browser's pages; absent in what was kept means none. */
+  readonly elements: readonly ElementComment[];
 }
 
 /**

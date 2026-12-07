@@ -43,6 +43,8 @@ const FIXTURE = {
     { id: 3, path: "src/a.ts", side: "new", start: 20, end: 21, quote: "line 20", body: "まとめる", kind: "comment", state: "pending" },
   ],
   agent: { id: "agent-1", name: "Claude 1", link: "devhub:agent/agent-1" as string | null },
+  /** The element the part keeps as picked when the page loads (the snapshot's `picked`). */
+  picked: null as unknown,
   theme: {
     kind: "light",
     roles: { added: "#1a7f37", removed: "#cf222e", changed: "#9a6700", warning: "#9a6700", error: "#cf222e", info: "#0969da", accent: "#0969da" },
@@ -65,11 +67,15 @@ function fakeDevhub(fixture: Fixture) {
   const w = window as unknown as Record<string, unknown>;
   const requests: { op: string; args: Record<string, unknown> }[] = [];
   let comments = [...fixture.comments] as Record<string, unknown>[];
+  let elements: Record<string, unknown>[] = [];
+  // What the person will pick in DevHub's browser, and what the part keeps of it.
+  let picked: unknown = null;
+  let kept: unknown = fixture.picked;
   let agent: Fixture["agent"] | null = fixture.agent;
   let nextId = 10;
   const snapshot = () => ({
     root: "/work", scope: { kind: "branch" }, recent: [], list: "tree", sinceViewed: false, onlyUnviewed: false,
-    mode: "review", comments, summary: "", layout: "split", agent,
+    mode: "review", comments, elements, picked: kept, summary: "", layout: "split", agent,
   });
   const tell = (message: unknown) => setTimeout(() => { for (const fn of listeners) fn(message); });
   // DevHub's frame script says over the frame what the page leaves
@@ -84,6 +90,8 @@ function fakeDevhub(fixture: Fixture) {
   w.__refuse = (sentence: string) => { refusal = sentence; };
   w.__tell = tell;
   w.__requests = requests;
+  w.__pick = (element: unknown) => { picked = element; };
+  w.__keep = (element: unknown) => { kept = element; tell({ type: "snapshot", snapshot: snapshot() }); };
   w.__setAgent = (next: Fixture["agent"] | null) => { agent = next; tell({ type: "snapshot", snapshot: snapshot() }); };
   w.devhub = {
     post(message: { id: number; op: string; args: Record<string, unknown> }) {
@@ -99,6 +107,24 @@ function fakeDevhub(fixture: Fixture) {
         case "comment": {
           const { path, start, end, body, kind } = message.args;
           comments = [...comments, { id: nextId++, path, side: "new", start, end, quote: "", body, kind, state: "pending" }];
+          tell({ type: "snapshot", snapshot: snapshot() });
+          break;
+        }
+        case "pickElement":
+          value = picked;
+          if (picked !== null) {
+            kept = picked;
+            tell({ type: "snapshot", snapshot: snapshot() });
+          }
+          break;
+        case "dropPicked":
+          kept = null;
+          tell({ type: "snapshot", snapshot: snapshot() });
+          break;
+        case "elementComment": {
+          const { element, body } = message.args;
+          kept = null;
+          elements = [...elements, { id: nextId++, element, body, state: "pending" }];
           tell({ type: "snapshot", snapshot: snapshot() });
           break;
         }
@@ -130,7 +156,7 @@ afterAll(async () => {
   await browser?.close();
 });
 
-async function open(viewport: { width: number; height: number }): Promise<Page> {
+async function open(viewport: { width: number; height: number }, fixture: Fixture = FIXTURE): Promise<Page> {
   const page = await browser.newPage({ viewport });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -140,7 +166,7 @@ async function open(viewport: { width: number; height: number }): Promise<Page> 
     const file = path.startsWith("highlight/") ? join(HIGHLIGHT, path.slice("highlight/".length)) : join(PAGE, path);
     await route.fulfill({ body: await readFile(file), contentType: TYPES[extname(file)] ?? "application/octet-stream" });
   });
-  await page.addInitScript(fakeDevhub, FIXTURE);
+  await page.addInitScript(fakeDevhub, fixture);
   await page.goto(`${ORIGIN}/index.html`);
   try {
     await page.locator("#content .row").first().waitFor({ timeout: 10_000 });
@@ -425,6 +451,86 @@ describe("the Agent the review goes to", () => {
     await page.evaluate(() => (window as unknown as { __setAgent: (a: null) => void }).__setAgent(null));
     await page.locator("#comments-pop .pill.missing", { hasText: "送り先の Agent がいません" }).waitFor();
     expect(await page.locator("#comments-pop .pop-head .label").count()).toBe(0);
+    await noErrors(page);
+    await page.close();
+  });
+});
+
+describe("a comment on an element of DevHub's browser", () => {
+  const ELEMENT = {
+    url: "https://app.example.test/settings",
+    title: "Settings",
+    selector: '[data-testid="save"]',
+    xpath: "/html/body/button",
+    tag: "button",
+    text: "Save",
+    box: { x: 100, y: 120, width: 140, height: 40 },
+  };
+  const pick = (page: Page, element: unknown) =>
+    page.evaluate((one) => (window as unknown as { __pick: (e: unknown) => void }).__pick(one), element);
+
+  it("is written for the element DevHub's browser picked, added to the review, and listed as an element", async () => {
+    const page = await open(WIDE);
+    await pick(page, ELEMENT);
+    await page.locator("#pick-element").click();
+    const composer = page.locator("#threads .element-composer");
+    await composer.waitFor();
+    expect(await composer.locator(".title").textContent()).toBe("要素へのコメント: <button> Save");
+    expect(await composer.locator(".element-where").textContent()).toBe(ELEMENT.url);
+    expect(await page.evaluate(() => document.activeElement?.closest(".element-composer") !== null)).toBe(true);
+    await page.keyboard.type("余白を詰めて");
+    await composer.locator("button.primary").click();
+    await page.locator("#threads .element-item").waitFor();
+    expect(await page.locator("#threads .element-composer").count()).toBe(0);
+    expect(await page.locator("#threads .group-head").first().textContent()).toBe("ブラウザの要素");
+    expect(await page.locator("#threads .element-item .preview").textContent()).toBe("余白を詰めて");
+    expect(await page.locator("#submit-review").textContent()).toBe("レビューを送信 (3)");
+    const asked = (await requests(page)).filter((one) => one.op === "pickElement" || one.op === "elementComment");
+    expect(asked).toEqual([
+      { op: "pickElement", args: {} },
+      { op: "elementComment", args: { element: ELEMENT, body: "余白を詰めて" } },
+    ]);
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("is opened from the part's snapshot when the page is drawn anew after the pick, and lets the part drop the element when stopped", async () => {
+    // DevHub's side page is drawn anew when its tab is shown again after
+    // DevHub showed its browser: the element picked comes with hello.
+    const page = await open(NARROW, { ...FIXTURE, picked: ELEMENT });
+    const composer = page.locator("#pop-list .element-composer");
+    await composer.waitFor();
+    expect(await composer.locator(".title").textContent()).toBe("要素へのコメント: <button> Save");
+    await composer.locator("button", { hasText: "やめる" }).click();
+    await page.waitForFunction(() => document.querySelector(".element-composer") === null);
+    expect((await requests(page)).filter((one) => one.op === "dropPicked")).toEqual([{ op: "dropPicked", args: {} }]);
+    // A snapshot that says it again (another pick) opens it again.
+    await page.evaluate((one) => (window as unknown as { __keep: (e: unknown) => void }).__keep(one), ELEMENT);
+    await composer.waitFor();
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("says so when no element was picked, and writes nothing", async () => {
+    const page = await open(WIDE);
+    await page.locator("#pick-element").click();
+    await page.locator("#toast").waitFor();
+    expect(await page.locator("#toast").textContent()).toBe("要素は選ばれませんでした。");
+    expect(await page.locator(".element-composer").count()).toBe(0);
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("is written in the popover on a narrow page", async () => {
+    const page = await open(NARROW);
+    await pick(page, ELEMENT);
+    await page.locator("#comments-button").click();
+    await page.locator("#comments-pop #pick-element").click();
+    await page.locator("#pop-list .element-composer").waitFor();
+    await page.keyboard.type("ここ");
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+    await page.locator("#pop-list .element-item").waitFor();
+    expect(await page.locator("#pop-list .element-composer").count()).toBe(0);
     await noErrors(page);
     await page.close();
   });

@@ -109,6 +109,8 @@ const part: PartModule = {
               reveal: true,
             }),
           openLink,
+          pickElement: () => ctx.browser.pickElement(workspace.id),
+          showPage: () => ctx.pages.show(workspace.id),
           log: ctx.log,
         },
         workspace.folder,
