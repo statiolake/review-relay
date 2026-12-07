@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@devhub/api": "github:statiolake/devhub#d6448e490e54170ff9f03436f2d1db9083cc6926&path:/packages/extension-api",
+    "@devhub/api": "github:statiolake/devhub#7270b509459386d8e9e9493b1f9e4974f99d68c2&path:/packages/extension-api",
     "@types/node": "^22.20.7",
     "esbuild": "^0.28.2",
     "playwright-core": "1.65.1",

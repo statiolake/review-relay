@@ -66,8 +66,24 @@ speaking `src/ui/frame.ts`'s messages).
   diff to try again (the core not answering); a diff the core refuses and a
   path whose blob git no longer has are dropped and logged. DevHub then
   deletes `refs/devhub-review/<id>` and the key.
-- **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`) with
-  `command.task` and `pages.show`; this release needs a DevHub that has them,
-  and that knows the `links.open` and `browser.pick` capabilities the `ui`
-  part declares (`browser.pick`: DevHub `398846d7`): an older one refuses
-  the manifest at install.
+- **When it starts** (DevHub's extension API 3): the manifest lists no
+  `activation`. DevHub starts the extension the first time its page is
+  opened (its tab brought to the front, or `show_page:statiolake/review-relay`)
+  or one of its commands runs (the palette's entry, the task entry), and
+  not before.
+- **Its tab**: whether レビュー is a tab of every Workspace's right area is
+  the person's choice in `settings.toml`, not the manifest's:
+  `page = "always"` (the default) keeps it there; `page = "on_demand"`
+  gives it a tab only once `show_page:statiolake/review-relay` (or 差分を開く)
+  opens it, closed again with its ✕ or `close_page:statiolake/review-relay`.
+
+  ```toml
+  [extensions."statiolake/review-relay"]
+  version = "v0.10.0"
+  page = "always"
+  ```
+- **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
+  DevHub `7270b509`), and the manifest is written for DevHub's extension
+  API 3 (`apiVersion: 3`). This release needs a DevHub with API 3: an older
+  one refuses the manifest at install ("written for DevHub's extension API
+  3"), and a DevHub with API 3 refuses the releases before 0.10.0.
