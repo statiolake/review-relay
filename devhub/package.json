@@ -6,13 +6,14 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "check": "tsc --noEmit -p .",
+    "check": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.page.json",
     "test": "vitest run"
   },
   "devDependencies": {
     "@devhub/api": "github:statiolake/devhub#6fc5c5a1d182102d3b960f5769b82b888e9f8638&path:/packages/extension-api",
     "@types/node": "^22.20.7",
     "esbuild": "^0.28.2",
+    "playwright-core": "1.65.1",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
   },

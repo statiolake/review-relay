@@ -11,6 +11,19 @@ speaking `src/ui/frame.ts`'s messages).
   dependency on `statiolake/devhub`, private), then `pnpm run check` (tsc),
   `pnpm test` and `pnpm run build`. `tsc` and the tests need the real
   `@devhub/api` and are not run in CI.
+- **A narrow page** (below 900px of the page's own width, a container
+  query in `page/style.css`; DevHub's side page): the review's column with
+  its 保留中 / 送信済み / すべて filters is not drawn. レビューを送信 and a
+  comments button are in the file header; the button opens the comments as
+  a popover pointing up at it, every comment listed: a click goes to it, ↩
+  replies (a new comment on the same lines, also offered on a comment in the
+  code), and the overall comment, how comments are sent and the Agent move
+  into it. `C` opens it (on a wide page, `C` shows or hides the column).
+- **The Agent** the review goes to (送り先) is a pill, as DevHub draws a
+  place (its `devhub:` link chip). It does not go to the Agent: the extension
+  API has no call that shows one.
+- **Tests**: `test/page.test.ts` draws `page/` in Google Chrome (Playwright's
+  `chrome` channel, or the browser `CHROME` names) with a fake part.
 - **Commands**: the palette's "Review: Open Current File" (`command.palette`
   in `manifest.json`), run with the Editor's current file and cursor
   (`ui.active`).

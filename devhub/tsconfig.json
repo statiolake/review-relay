@@ -13,5 +13,8 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "vitest.config.ts"]
+  "include": ["src", "test", "vitest.config.ts"],
+  // The page's test runs code in a browser too: checked with the DOM's types
+  // by tsconfig.page.json, kept away from the parts (a ui part has no DOM).
+  "exclude": ["test/page.test.ts"]
 }

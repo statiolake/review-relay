@@ -223,6 +223,7 @@ const KEYS = [
   [['T'], 'ツリー / 一覧'],
   [['o'], 'エディタで開く (現在行)'],
   [['S'], 'レビューを送信'],
+  [['C'], 'コメント一覧 (狭いページでは吹き出し、広いページではレビューの欄を出す / 隠す)'],
   [['X'], '確認済みの印を消す'],
   [['R'], '再読込'],
   [['/', commandNotation('f')], 'ファイル内を検索。Enter で確定し、n / p で移動'],
@@ -251,7 +252,9 @@ const threadOf = id => state.comments.filter(c => c.id === id);
 const threadState = id => commentOf(id).state;
 const STATE_LABEL = { pending: '保留中', sent: '送信済み' };
 const KIND_LABEL = { comment: 'コメント', question: '質問' };
-const inFilter = root => state.threadFilter === 'all' || root.state === state.threadFilter;
+/** The list's filter: a narrow page has none, and lists every comment. */
+const threadFilter = () => narrow() ? 'all' : state.threadFilter;
+const inFilter = root => threadFilter() === 'all' || root.state === threadFilter();
 /** A comment's lines as the cursor counts them: zero-based, on the new side. */
 const lineOf = c => c.start - 1;
 const endLineOf = c => c.end - 1;
@@ -364,8 +367,17 @@ function renderTools() {
   $('#only-unviewed').classList.toggle('active', snapshot.onlyUnviewed);
   $('#mode').value = snapshot.mode;
   const pending = state.comments.filter(c => c.state === 'pending').length;
-  $('#submit-review').textContent = pending ? `レビューを送信 (${pending})` : 'レビューを送信';
-  $('#agent').textContent = snapshot.agent ? `送り先: ${snapshot.agent.name}` : '送り先の Agent がいません';
+  const submitLabel = pending ? `レビューを送信 (${pending})` : 'レビューを送信';
+  $('#submit-review').textContent = submitLabel;
+  $('#header-submit').textContent = submitLabel;
+  $('#agent').replaceChildren(...(snapshot.agent ? [el('span', { class: 'label' }, '送り先'), agentPill(snapshot.agent)] : [agentPill(null)]));
+}
+
+/** The Agent the review goes to, as a pill (DevHub's chip for a place); with none, the sentence. */
+function agentPill(agent) {
+  if (!agent) return el('span', { class: 'pill missing' }, '送り先の Agent がいません');
+  return el('span', { class: 'pill', 'data-agent': agent.id, title: `送り先の Agent: ${agent.name}` },
+    icon('agent', 12), el('span', { class: 'name' }, agent.name));
 }
 
 $('#scope').addEventListener('change', async event => {
@@ -887,10 +899,17 @@ async function openInEditor() {
 
 // ---- Comments panel ---------------------------------------------------------
 
+const sortedComments = () => [...roots()].sort((a, b) => a.path.localeCompare(b.path) || a.start - b.start);
+
 function renderThreads() {
-  const all = [...roots()].sort((a, b) => a.path.localeCompare(b.path) || a.start - b.start);
+  const all = sortedComments();
   const counts = { all: all.length, pending: 0, sent: 0 };
   for (const root of all) counts[root.state]++;
+  const count = $('#comments-count');
+  count.textContent = all.length ? String(all.length) : '';
+  count.classList.toggle('pending', counts.pending > 0);
+  $('#comments-button').setAttribute('aria-label', `コメント一覧 (${all.length} 件、保留中 ${counts.pending} 件)`);
+  if (!$('#comments-pop').hidden) renderPop();
   for (const button of document.querySelectorAll('#thread-filter button')) {
     button.classList.toggle('active', button.dataset.filter === state.threadFilter);
     button.querySelector('span').textContent = counts[button.dataset.filter] || '';
@@ -1218,6 +1237,9 @@ const ICONS = {
   tree: '<path d="M3 3h4M5 3v8.5h3M5 7h3"/><rect x="8.5" y="5.5" width="4.5" height="3" rx=".75"/><rect x="8.5" y="10" width="4.5" height="3" rx=".75"/>',
   paths: '<path d="M3 4h10M3 8h10M3 12h10"/>',
   editor: '<path d="M9.5 2.75h3.75V6.5M13.25 2.75 7.5 8.5M11.75 9.5v3.75h-9v-9H6.5"/>',
+  comments: '<path d="M2.75 3.25h10.5v7.5H8.25l-3 2.5v-2.5h-2.5z"/>',
+  reply: '<path d="M6.5 4.25 3 7.75l3.5 3.5M3 7.75h6.25A3.75 3.75 0 0 1 13 11.5v.75"/>',
+  agent: '<rect x="2.75" y="5" width="10.5" height="8" rx="2"/><path d="M8 5V2.75"/><circle cx="6" cy="9" r=".75" fill="currentColor" stroke="none"/><circle cx="10" cy="9" r=".75" fill="currentColor" stroke="none"/>',
 };
 
 function icon(name, size = 16) {
@@ -1307,6 +1329,7 @@ function renderThread(root) {
         pickNum(root.id),
         el('span', { class: 'author' }, KIND_LABEL[root.kind]),
         el('span', { class: 'actions' },
+          root.side === 'new' && el('button', { class: 'ghost square', title: '返信: 同じ行にコメント', 'data-action': 'reply', onclick: event => { event.stopPropagation(); replyInView(root); } }, icon('reply')),
           root.state === 'pending' && el('button', { class: 'ghost square', title: '編集 (e)', onclick: event => { event.stopPropagation(); startComposer({ kind: 'edit', commentId: root.id }); } }, icon('edit')),
           el('button', { class: 'ghost square danger-text', title: '削除 (x)', onclick: event => { event.stopPropagation(); confirmRemove(root); } }, icon('trash')))),
       composing
@@ -1468,7 +1491,7 @@ function navigableThreads() {
 // Jumps to the next (+1) or previous (-1) comment across files, wrapping.
 function jumpToThread(direction) {
   const threads = navigableThreads();
-  if (!threads.length) { toast(state.threadFilter === 'all' ? 'コメントはありません。' : `${STATE_LABEL[state.threadFilter]}のコメントはありません。`); return; }
+  if (!threads.length) { toast(threadFilter() === 'all' ? 'コメントはありません。' : `${STATE_LABEL[threadFilter()]}のコメントはありません。`); return; }
   const path = state.selected ?? '';
   const line = state.cursor ?? -1;
   const compare = t => t.path.localeCompare(path) || lineOf(t) - line;
@@ -1648,7 +1671,7 @@ function startComposer(composer) {
   if (composer.kind === 'new') {
     const range = composer.line === composer.endLine ? `L${composer.line + 1}` : `L${composer.line + 1}–${composer.endLine + 1}`;
     const question = composer.ask === 'question';
-    title.textContent = `${range} への${question ? '質問' : 'コメント'}`;
+    title.textContent = `${range} への${question ? '質問' : composer.replyTo !== undefined ? '返信' : 'コメント'}`;
     composerText.placeholder = question ? 'この範囲について聞きたいこと' : 'エージェントに見てほしいこと';
     submit.textContent = question ? '質問を送る' : state.snapshot.mode === 'review' ? 'レビューに追加' : '単発で送る';
     composerText.value = '';
@@ -1702,6 +1725,13 @@ function restoreComposerFocus(focus) {
   composerText.setSelectionRange(focus.start, focus.end);
 }
 
+/** A reply in the code: a new comment on the same lines, its composer under them. */
+function replyInView(root) {
+  state.visual = null;
+  state.selection = { start: lineOf(root), end: endLineOf(root) };
+  startComposer({ kind: 'new', ask: 'comment', line: lineOf(root), endLine: endLineOf(root), replyTo: root.id });
+}
+
 async function removeComment(id) {
   await api('delete', { id });
 }
@@ -1749,6 +1779,200 @@ $('#clear-review').addEventListener('click', async () => {
 // ---- Chrome & keyboard ------------------------------------------------------
 
 $('#panel-button').addEventListener('click', () => document.body.classList.toggle('panel-hidden'));
+$('#header-submit').addEventListener('click', submitReview);
+
+// ---- A narrow page: the comments' popover -------------------------------------
+// Below the page width style.css names (its `@container page`), the review's
+// column is not drawn: レビューを送信 and the comments' button are in the
+// header, and the comments a popover from that button, its arrow pointing up
+// at it. Clicking a comment goes to it; replying to one (a new comment on the
+// same lines) is done in the popover or in the code. The column's overall
+// comment, how comments are sent and the Agent move into the popover while
+// the page is narrow.
+
+/** Whether the page is narrow: style.css shows the header's actions then, and only then. */
+const narrow = () => getComputedStyle($('#review-actions')).display !== 'none';
+
+const pop = { reply: null }; // the comment id replied to in the popover
+
+const popText = el('textarea', { spellcheck: 'false', placeholder: 'エージェントに見てほしいこと' });
+const popComposer = el('div', { class: 'composer pop-composer' },
+  el('div', { class: 'title' }),
+  popText,
+  el('div', { class: 'actions' },
+    el('span', { class: 'hint' }, ...keycaps(commandNotation('CR')), ' で送信'),
+    el('button', { class: 'ghost', onclick: () => closePopReply() }, 'やめる'),
+    el('button', { class: 'primary', onclick: () => submitPopReply() })));
+popText.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Enter' && commandKey(event)) { event.preventDefault(); submitPopReply(); }
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopReply(); }
+});
+
+function renderPop() {
+  const rows = [];
+  let currentPath = null;
+  for (const root of sortedComments()) {
+    if (root.path !== currentPath) {
+      currentPath = root.path;
+      rows.push(el('div', { class: 'group-head', title: root.path }, root.path));
+    }
+    const go = () => goToComment(root);
+    rows.push(el('div', {
+      class: `thread-item pop-item ${root.state}${root.path === state.selected ? ' current' : ''}`,
+      'data-comment': root.id, title: `${STATE_LABEL[root.state]}\n\n${root.body}`,
+      tabindex: '0', role: 'button',
+      onclick: go,
+      onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation(); go(); } },
+    },
+    el('div', { class: 'title' },
+      el('span', { class: 'dot' }, '●'),
+      el('span', { class: 'lines' }, lineLabel(root)),
+      el('span', { class: 'preview' }, root.body.split('\n')[0])),
+    el('div', { class: 'sub' },
+      `${KIND_LABEL[root.kind]} · ${STATE_LABEL[root.state]}${root.sentAt === undefined ? '' : ` ${formatTime(root.sentAt)}`}`),
+    el('div', { class: 'hover-actions' },
+      root.side === 'new' && el('button', {
+        class: 'square', title: '返信: 同じ行にコメント', 'data-action': 'reply',
+        onclick: event => { event.stopPropagation(); startPopReply(root); },
+      }, icon('reply')),
+      root.state === 'pending' && el('button', {
+        class: 'square', title: '編集', 'data-action': 'edit',
+        onclick: event => { event.stopPropagation(); closePop(); openFile(root.path, targetOf(root)).then(() => startComposer({ kind: 'edit', commentId: root.id })); },
+      }, icon('edit')),
+      el('button', { class: 'square danger-text', title: '削除', 'data-action': 'delete', onclick: event => { event.stopPropagation(); removeComment(root.id); } }, icon('trash')))));
+    if (pop.reply === root.id) rows.push(popComposer);
+  }
+  if (pop.reply !== null && !commentOf(pop.reply)) pop.reply = null;
+  if (rows.length === 0) {
+    rows.push(el('div', { class: 'empty' }, el('strong', {}, 'コメントはまだありません'), '行で a を押すか、行番号をクリックしてコメントします。'));
+  }
+  const focus = document.activeElement === popText ? { start: popText.selectionStart, end: popText.selectionEnd } : null;
+  $('#pop-list').replaceChildren(...rows);
+  if (focus && popComposer.isConnected) {
+    popText.focus();
+    popText.setSelectionRange(focus.start, focus.end);
+  }
+}
+
+/** Puts the popover under its button, the arrow at the button's middle, inside the page. */
+function placePop() {
+  const node = $('#comments-pop');
+  const button = $('#comments-button').getBoundingClientRect();
+  const page = document.documentElement;
+  const width = Math.min(380, page.clientWidth - 16);
+  const middle = button.left + button.width / 2;
+  const left = Math.max(8, Math.min(middle - width + 28, page.clientWidth - width - 8));
+  const top = button.bottom + 8;
+  node.style.left = `${left}px`;
+  node.style.top = `${top}px`;
+  node.style.width = `${width}px`;
+  node.style.maxHeight = `${Math.max(120, page.clientHeight - top - 8)}px`;
+  node.style.setProperty('--arrow-x', `${Math.max(12, Math.min(middle - left, width - 12))}px`);
+}
+
+function openPop() {
+  $('#comments-pop').hidden = false;
+  $('#comments-button').setAttribute('aria-expanded', 'true');
+  $('#comments-button').classList.add('active');
+  renderPop();
+  placePop();
+  ($('#pop-list .pop-item') ?? $('#comments-pop')).focus();
+}
+
+function closePop() {
+  if ($('#comments-pop').hidden) return;
+  pop.reply = null;
+  popText.value = '';
+  $('#comments-pop').hidden = true;
+  $('#comments-button').setAttribute('aria-expanded', 'false');
+  $('#comments-button').classList.remove('active');
+}
+
+const togglePop = () => { if ($('#comments-pop').hidden) openPop(); else closePop(); };
+
+/** Goes to a comment from the popover: its file at its lines, the comment shown. */
+async function goToComment(root) {
+  closePop();
+  state.hiddenThreads.delete(root.id);
+  if (root.state === 'sent') state.openSent.add(root.id);
+  await openFile(root.path, targetOf(root));
+}
+
+function startPopReply(root) {
+  if (pop.reply !== root.id) popText.value = '';
+  pop.reply = root.id;
+  popComposer.querySelector('.title').textContent = `${lineLabel(root)} への返信`;
+  popComposer.querySelector('.primary').textContent = state.snapshot.mode === 'review' ? 'レビューに追加' : '単発で送る';
+  renderPop();
+  popText.focus();
+}
+
+function closePopReply() {
+  pop.reply = null;
+  popText.value = '';
+  renderPop();
+  $('#pop-list .pop-item')?.focus();
+}
+
+async function submitPopReply() {
+  const root = commentOf(pop.reply);
+  const body = popText.value;
+  if (!root || !body.trim()) return;
+  const sentTo = await api('comment', {
+    path: root.path, start: root.start, end: root.end, body, kind: 'comment', full: fullView(root.path),
+  });
+  if (sentTo !== null) toast(`${sentTo} に送りました。`);
+  // Only discard the text once the part has it.
+  pop.reply = null;
+  popText.value = '';
+  renderPop();
+}
+
+/** Keys while the popover is open: Esc closes it, j / k (and the arrows) move between comments. */
+function popKey(event) {
+  if (event.target === popText || (typing() && event.key !== 'Escape')) return false;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closePop();
+    $('#comments-button').focus();
+    return true;
+  }
+  const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[event.key];
+  if (step === undefined || event.ctrlKey || event.metaKey || event.altKey) return false;
+  event.preventDefault();
+  const items = [...document.querySelectorAll('#pop-list .pop-item')];
+  const at = items.indexOf(document.activeElement);
+  items[Math.max(0, Math.min(items.length - 1, at < 0 ? 0 : at + step))]?.focus();
+  return true;
+}
+
+$('#comments-button').addEventListener('click', togglePop);
+document.addEventListener('mousedown', event => {
+  if ($('#comments-pop').hidden || !(event.target instanceof Element)) return;
+  if (event.target.closest('#comments-pop, #comments-button, .overlay')) return;
+  closePop();
+});
+
+/** The column's controls go into the popover while the page is narrow, and back. */
+function placeReview() {
+  const isNarrow = narrow();
+  if (isNarrow === placeReview.narrow) return;
+  placeReview.narrow = isNarrow;
+  if (isNarrow) {
+    $('#pop-agent').append($('#agent'));
+    $('#pop-foot').append($('#overall'), $('#panel-foot'));
+  } else {
+    closePop();
+    $('#panel').append($('#overall'), $('#panel-foot'), $('#agent'));
+  }
+  if (state.ready) renderThreads();
+}
+
+new ResizeObserver(() => {
+  placeReview();
+  if (!$('#comments-pop').hidden) placePop();
+}).observe(document.body);
 $('#help-button').addEventListener('click', () => { $('#help').hidden = false; });
 $('#help-close').addEventListener('click', () => { $('#help').hidden = true; });
 $('#help').addEventListener('mousedown', event => {
@@ -1802,6 +2026,7 @@ document.addEventListener('keydown', event => {
   if (commandKey(event) && event.key.toLowerCase() === 'f') { event.preventDefault(); openSearch(); return; }
   if (openDialog) { dialogKey(event); return; }
   if (state.picker) { pickerKey(event); return; }
+  if (!$('#comments-pop').hidden && popKey(event)) return;
   if (!state.ready || !$('#finder').hidden || typing() || controlKey(event) || event.metaKey || event.altKey) return;
   if (event.ctrlKey) {
     if (event.key === 'n' || event.key === 'p') {
@@ -1901,6 +2126,10 @@ document.addEventListener('keydown', event => {
     case 'T': toggleList(); break;
     case 'u': toggleOnlyUnviewed(); break;
     case 'S': submitReview(); break;
+    case 'C':
+      if (narrow()) togglePop();
+      else document.body.classList.toggle('panel-hidden');
+      break;
     case 'X': clearMarks(); break;
     case '/': openSearch(); break;
     case '?': $('#help').hidden = false; break;

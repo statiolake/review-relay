@@ -59,6 +59,12 @@
       <button id="editor-button" class="ghost square" data-icon="editor" data-key="o" title="エディタで開く" hidden></button>
       <button id="help-button" class="ghost square" data-icon="help" data-key="?" title="キー"></button>
       <button id="panel-button" class="ghost square" data-icon="panel" title="レビューの欄"></button>
+      <!-- In a narrow page (a side page) the review's column gives way to these. -->
+      <div id="review-actions">
+        <button id="comments-button" class="ghost" data-icon="comments" data-key="C" title="コメント一覧"
+          aria-haspopup="dialog" aria-controls="comments-pop" aria-expanded="false"><span id="comments-count"></span></button>
+        <button id="header-submit" class="primary" data-key="S" title="レビューを送信"></button>
+      </div>
     </div>
     <div id="content-wrap">
       <div id="search" hidden>
@@ -117,6 +123,14 @@
     <input id="finder-input" type="text" placeholder="ファイルへ移動" spellcheck="false" autocomplete="off">
     <div id="finder-list" class="scroll" role="listbox"></div>
   </div>
+</div>
+<!-- The comments of a narrow page: a popover from the header's button, its
+     arrow pointing up at it. The review's overall comment, how comments are
+     sent and the Agent move into it from the column (app.js, placeReview). -->
+<div id="comments-pop" class="popover" role="dialog" aria-label="コメント" hidden>
+  <div class="pop-head"><span class="pop-title">コメント</span><span class="spacer"></span><span id="pop-agent"></span></div>
+  <div id="pop-list" class="scroll"></div>
+  <div id="pop-foot"></div>
 </div>
 <div id="toast" role="status" hidden></div>
 <script src="highlight/highlight.min.js"></script>
