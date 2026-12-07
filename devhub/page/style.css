@@ -257,6 +257,11 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
 }
 .pill .icon { flex: none; color: var(--fg-2); }
 .pill .name { overflow: hidden; text-overflow: ellipsis; }
+/* With its devhub: link, a link, as DevHub's chip is: a link's hand, the
+   stronger wash on hover, the accent's ring on the keyboard's focus. */
+button.pill.link { height: 18px; margin: 0; border: 0; cursor: pointer; }
+button.pill.link:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); }
+button.pill.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 /* No Agent: the sentence, as text. */
 .pill.missing { padding: 0; background: none; box-shadow: none; color: var(--fg-3); }
 

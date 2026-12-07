@@ -19,9 +19,13 @@ speaking `src/ui/frame.ts`'s messages).
   replies (a new comment on the same lines, also offered on a comment in the
   code), and the overall comment, how comments are sent and the Agent move
   into it. `C` opens it (on a wide page, `C` shows or hides the column).
-- **The Agent** the review goes to (送り先) is a pill, as DevHub draws a
-  place (its `devhub:` link chip). It does not go to the Agent: the extension
-  API has no call that shows one.
+- **The Agent** the review goes to (送り先) is a link chip, as DevHub draws
+  a place (its `devhub:` link chip): a click, Enter or Space has DevHub
+  follow the Agent's `devhub:agent/<id>` link (`links.open`, the
+  `openAgent` request), as a chip in DevHub is followed — the Agent shown,
+  a closed one reopened, and a link that leads nowhere said by DevHub's own
+  notice. On a DevHub without `links.open` (found by the call's presence,
+  not a version) it is the same pill, not a link.
 - **Tests**: `test/page.test.ts` draws `page/` in Google Chrome (Playwright's
   `chrome` channel, or the browser `CHROME` names) with a fake part.
 - **Commands**: the palette's "Review: Open Current File" (`command.palette`
@@ -39,4 +43,6 @@ speaking `src/ui/frame.ts`'s messages).
   path whose blob git no longer has are dropped and logged. DevHub then
   deletes `refs/devhub-review/<id>` and the key.
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`) with
-  `command.task` and `pages.show`; this release needs a DevHub that has them.
+  `command.task` and `pages.show`; this release needs a DevHub that has them,
+  and that knows the `links.open` capability the `ui` part declares
+  (DevHub `131de203`): an older one refuses the manifest at install.

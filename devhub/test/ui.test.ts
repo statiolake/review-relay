@@ -70,7 +70,10 @@ function filesOf(...files: ReviewFile[]): FilesAnswer {
 type Told = { type: string } & Record<string, unknown>;
 
 /** A page with its frame, a machine part and an Agent, all fakes, and what each was asked. */
-async function shown(options: { files?: FilesAnswer; agent?: boolean; state?: Partial<ReviewState> } = {}) {
+async function shown(
+  options: { files?: FilesAnswer; agent?: boolean; state?: Partial<ReviewState>; links?: boolean } = {},
+) {
+  const followed: string[] = [];
   const calls: { method: string; args: Json[] }[] = [];
   const sent: { agent: string; text: string }[] = [];
   const trees: (readonly PageNode[])[] = [];
@@ -149,6 +152,12 @@ async function shown(options: { files?: FilesAnswer; agent?: boolean; state?: Pa
       openEditor: async (path, line) => {
         opened.push({ file: path, line });
       },
+      openLink:
+        options.links === false
+          ? undefined
+          : async (url) => {
+              followed.push(url);
+            },
       log: { info: () => undefined, error: (text) => failures.push(text) },
     },
     "/work",
@@ -175,6 +184,7 @@ async function shown(options: { files?: FilesAnswer; agent?: boolean; state?: Pa
     settle,
     calls,
     sent,
+    followed,
     trees,
     posts,
     opened,
@@ -217,11 +227,27 @@ describe("the review page", () => {
       scope: { kind: "uncommitted" },
       mode: "review",
       layout: "split",
-      agent: { id: "a1", name: "Claude" },
+      agent: { id: "a1", name: "Claude", link: "devhub:agent/a1" },
       summary: "",
     });
     expect(hello.files?.files.map((f) => f.path)).toEqual(["a.ts"]);
     expect(hello.theme.font).toEqual({ family: '"Iosevka", monospace', size: 14 });
+  });
+
+  it("follows the Agent's devhub: link through DevHub (links.open), as its chips are", async () => {
+    const t = await shown();
+    expect(await t.ask("openAgent", { id: "a1" })).toBeNull();
+    expect(t.followed).toEqual(["devhub:agent/a1"]);
+    await expect(t.ask("openAgent", { id: "" })).rejects.toThrow("id must not be empty");
+    expect(t.followed).toHaveLength(1);
+  });
+
+  it("draws the Agent with no link, and follows none, on a DevHub without links.open", async () => {
+    const t = await shown({ links: false });
+    const hello = (await t.ask("hello")) as unknown as Hello;
+    expect(hello.snapshot.agent).toEqual({ id: "a1", name: "Claude", link: null });
+    await expect(t.ask("openAgent", { id: "a1" })).rejects.toThrow("この DevHub は Agent へのリンクを開けません。");
+    expect(t.followed).toEqual([]);
   });
 
   it("reads a file's view in the scope, the whole diff or since viewed", async () => {

@@ -1,7 +1,7 @@
 {
   "name": "review",
   "title": "Review Relay",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "apiVersion": 2,
   "activation": [
     "page"
@@ -28,6 +28,7 @@
         "ui.read",
         "ui.notify",
         "links",
+        "links.open",
         "agents.send",
         "editor.read",
         "editor.write",

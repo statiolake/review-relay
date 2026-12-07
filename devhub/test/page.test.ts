@@ -42,7 +42,7 @@ const FIXTURE = {
     { id: 2, path: "src/b.ts", side: "new", start: 5, end: 5, quote: "added 5", body: "これは要る?", kind: "question", state: "sent", sentAt: 1_700_000_000_000 },
     { id: 3, path: "src/a.ts", side: "new", start: 20, end: 21, quote: "line 20", body: "まとめる", kind: "comment", state: "pending" },
   ],
-  agent: { id: "agent-1", name: "Claude 1" },
+  agent: { id: "agent-1", name: "Claude 1", link: "devhub:agent/agent-1" as string | null },
   theme: {
     kind: "light",
     roles: { added: "#1a7f37", removed: "#cf222e", changed: "#9a6700", warning: "#9a6700", error: "#cf222e", info: "#0969da", accent: "#0969da" },
@@ -323,6 +323,53 @@ describe("the Agent the review goes to", () => {
     expect(style.shadow).toContain("inset");
     expect(style.height).toBe(18);
     expect(style.background).not.toBe("rgba(0, 0, 0, 0)");
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("is a link, as DevHub's chips are: a click, Enter or Space has DevHub follow the Agent's devhub: link", async () => {
+    const page = await open(WIDE);
+    const pill = page.locator("#panel #agent .pill");
+    expect(await pill.evaluate((node) => node.tagName)).toBe("BUTTON");
+    expect(await pill.getAttribute("role")).toBe("link");
+    expect(await pill.getAttribute("data-link")).toBe("devhub:agent/agent-1");
+    const resting = await pill.evaluate((node) => getComputedStyle(node).backgroundColor);
+    await pill.hover();
+    const hovered = await pill.evaluate((node) => getComputedStyle(node).backgroundColor);
+    expect(hovered).not.toBe(resting);
+    expect(await pill.evaluate((node) => getComputedStyle(node).cursor)).toBe("pointer");
+    const opened = async () => (await requests(page)).filter((one) => one.op === "openAgent");
+    await pill.click();
+    await expect.poll(opened).toEqual([{ op: "openAgent", args: { id: "agent-1" } }]);
+    // The keyboard's focus: the accent's ring, as DevHub's chip has.
+    await page.keyboard.press("Shift");
+    await pill.focus();
+    expect(await pill.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+    expect(await pill.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe("solid");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press(" ");
+    await expect.poll(async () => (await opened()).length).toBe(3);
+    // The page's own keys are not reached: Space did not move or mark anything.
+    expect((await requests(page)).filter((one) => one.op === "mark")).toEqual([]);
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("is a pill and no link on a DevHub without links.open: nothing to click, focus or follow", async () => {
+    const page = await open(WIDE);
+    await page.evaluate(() =>
+      (window as unknown as { __setAgent: (a: unknown) => void }).__setAgent({ id: "agent-1", name: "Claude 1", link: null }),
+    );
+    const pill = page.locator("#panel #agent .pill");
+    await expect.poll(() => pill.evaluate((node) => node.tagName)).toBe("SPAN");
+    expect(await pill.innerText()).toBe("Claude 1");
+    expect(await pill.getAttribute("role")).toBeNull();
+    expect(await pill.evaluate((node) => getComputedStyle(node).cursor)).not.toBe("pointer");
+    expect(await pill.evaluate((node) => node.tabIndex)).toBe(-1);
+    await pill.click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await requests(page)).filter((one) => one.op === "openAgent")).toEqual([]);
+    expect(await page.locator("#toast").isVisible()).toBe(false);
     await noErrors(page);
     await page.close();
   });

@@ -29,7 +29,23 @@ export interface Snapshot {
   /** The review's overall comment, as written so far (kept by the part, not stored). */
   readonly summary: string;
   readonly layout: Layout;
-  readonly agent: { readonly id: string; readonly name: string } | null;
+  readonly agent: AgentShown | null;
+}
+
+/**
+ * The Agent the review goes to, as the frame draws it: a pill, and with
+ * `link` a link chip that DevHub follows (`links.open`) as it does its own
+ * `devhub:` chips. `link` is `null` on a DevHub without `links.open`.
+ */
+export interface AgentShown {
+  readonly id: string;
+  readonly name: string;
+  readonly link: string | null;
+}
+
+/** An Agent's `devhub:` link: its id, as DevHub writes it (`formatDevhubLink`). */
+export function agentLink(id: string): string {
+  return `devhub:agent/${encodeURIComponent(id).replace(/:/gu, "%3A")}`;
 }
 
 /** The scope's files: read (`files`), being read (both `null`), or the core's refusal (`error`). */

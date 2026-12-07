@@ -17,6 +17,7 @@ import {
   type ViewAnswer,
 } from "../machine/protocol.js";
 import {
+  agentLink,
   FRAME_ID,
   parseRequest,
   type FrameEvent,
@@ -46,6 +47,12 @@ export interface ReviewIo {
   modified(file: string): Promise<boolean>;
   /** The file in the Workspace's Editor at `line`, its tab shown beside the same Agent. */
   openEditor(file: string, line: number): Promise<void>;
+  /**
+   * Follows a `devhub:` link as DevHub's own chips do (`links.open`);
+   * `undefined` on a DevHub that has no such call, where the Agent is drawn
+   * as a pill that is not a link.
+   */
+  readonly openLink: ((url: string) => Promise<void>) | undefined;
   readonly log: Log;
 }
 
@@ -274,6 +281,13 @@ export class ReviewPage {
         await this.#io.openEditor(file, line);
         return null;
       }
+      case "openAgent": {
+        const id = text(args.id, "id");
+        if (id === "") throw new Error("id must not be empty");
+        if (this.#io.openLink === undefined) throw new Error("この DevHub は Agent へのリンクを開けません。");
+        await this.#io.openLink(agentLink(id));
+        return null;
+      }
       default:
         throw new Error(`the review page has no request "${op}"`);
     }
@@ -303,7 +317,14 @@ export class ReviewPage {
       comments: state.comments,
       summary: this.#summary,
       layout: this.#layout,
-      agent: this.#agent ?? null,
+      agent:
+        this.#agent === undefined
+          ? null
+          : {
+              id: this.#agent.id,
+              name: this.#agent.name,
+              link: this.#io.openLink === undefined ? null : agentLink(this.#agent.id),
+            },
     };
   }
 

@@ -62,6 +62,11 @@ const part: PartModule = {
       review.reveal();
       return true;
     });
+    // `devhub:` links followed as DevHub's chips are (`links.open`): a
+    // DevHub before it has none, and the Agent's pill is then not a link.
+    const links = ctx.links as { readonly open?: (url: string) => Promise<void> };
+    const openLink =
+      typeof links.open === "function" ? (url: string) => links.open!(url) : undefined;
     ctx.pages.onOpen((page, workspace) => {
       const machine = ctx.part("machine", { workspace: workspace.id });
       const review = new ReviewPage(
@@ -103,6 +108,7 @@ const part: PartModule = {
               at: { lineNumber: line, column: 1 },
               reveal: true,
             }),
+          openLink,
           log: ctx.log,
         },
         workspace.folder,

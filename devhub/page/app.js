@@ -373,11 +373,39 @@ function renderTools() {
   $('#agent').replaceChildren(...(snapshot.agent ? [el('span', { class: 'label' }, '送り先'), agentPill(snapshot.agent)] : [agentPill(null)]));
 }
 
-/** The Agent the review goes to, as a pill (DevHub's chip for a place); with none, the sentence. */
+/**
+ * The Agent the review goes to, as a pill (DevHub's chip for a place); with
+ * none, the sentence. With its `devhub:` link (a DevHub that has
+ * `links.open`) the pill is a link, as DevHub's chips are: a click, Enter or
+ * Space has DevHub follow it (`openAgent`), which shows that Agent, reopens
+ * it when it was closed, and says so itself when it cannot. Without one it is
+ * the same pill, not a link.
+ */
 function agentPill(agent) {
   if (!agent) return el('span', { class: 'pill missing' }, '送り先の Agent がいません');
-  return el('span', { class: 'pill', 'data-agent': agent.id, title: `送り先の Agent: ${agent.name}` },
-    icon('agent', 12), el('span', { class: 'name' }, agent.name));
+  const content = [icon('agent', 12), el('span', { class: 'name' }, agent.name)];
+  if (!agent.link) return el('span', { class: 'pill', 'data-agent': agent.id, title: `送り先の Agent: ${agent.name}` }, ...content);
+  return el('button', {
+    type: 'button',
+    role: 'link',
+    class: 'pill link',
+    'data-agent': agent.id,
+    'data-link': agent.link,
+    title: `送り先の Agent: ${agent.name} — DevHub で開く`,
+    onclick: event => {
+      event.preventDefault();
+      event.stopPropagation();
+      api('openAgent', { id: agent.id }).catch(error => toast(error.message));
+    },
+    // Enter and Space are the link's, ahead of the page's keys (which take
+    // every plain key, Space included).
+    onkeydown: event => {
+      if (event.isComposing || (event.key !== 'Enter' && event.key !== ' ')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.click();
+    },
+  }, ...content);
 }
 
 $('#scope').addEventListener('change', async event => {
