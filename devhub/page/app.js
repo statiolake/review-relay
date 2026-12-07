@@ -62,15 +62,29 @@ function el(tag, attrs = {}, ...children) {
 // ---- Errors -----------------------------------------------------------------
 // Every failure ends up here, through the global handlers: code below never
 // catches. The banner stays until the user dismisses it or a newer failure
-// replaces it.
+// replaces it. The part's refusal is its sentence; anything else is a bug of
+// this page and is shown with its stack, so the banner says where it broke.
+// Each is handled here (`preventDefault`), so DevHub, which says over the
+// frame what a frame leaves unhandled, does not say it again.
+
+/** The part's answer to a request it refused: a sentence for the person. */
+class Refusal extends Error {}
 
 function showError(error) {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = error instanceof Refusal ? error.message
+    : error instanceof Error ? (error.stack || `${error.name}: ${error.message}`)
+    : String(error);
   $('#error-text').textContent = text;
   $('#error').hidden = false;
 }
-window.addEventListener('error', event => showError(event.error ?? event.message));
-window.addEventListener('unhandledrejection', event => showError(event.reason));
+window.addEventListener('error', event => {
+  event.preventDefault();
+  showError(event.error ?? `${event.message} (${event.filename}:${event.lineno}:${event.colno})`);
+});
+window.addEventListener('unhandledrejection', event => {
+  event.preventDefault();
+  showError(event.reason);
+});
 $('#error-close').addEventListener('click', () => { $('#error').hidden = true; });
 
 // ---- The part ---------------------------------------------------------------
@@ -92,7 +106,7 @@ devhub.onMessage(message => {
     const waiting = asked.get(message.id);
     if (!waiting) throw new Error(`an answer to no request: ${message.id}`);
     asked.delete(message.id);
-    if ('error' in message) waiting.reject(new Error(message.error));
+    if ('error' in message) waiting.reject(new Refusal(message.error));
     else waiting.resolve(message.value);
     return;
   }

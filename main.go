@@ -23,7 +23,7 @@ import (
 
 // version is the release's: vscode/package.json's (vscode/test/manifest.test.ts
 // checks it), printed by `review-relay version`.
-var version = "0.8.1"
+var version = "0.8.2"
 
 const usage = `Usage:
   review-relay [OPTIONS]                  view the files of the current directory

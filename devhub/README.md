@@ -26,6 +26,15 @@ speaking `src/ui/frame.ts`'s messages).
   a closed one reopened, and a link that leads nowhere said by DevHub's own
   notice. On a DevHub without `links.open` (found by the call's presence,
   not a version) it is the same pill, not a link.
+- **Failures**: the page never catches; its global `error` and
+  `unhandledrejection` listeners show each failure in its banner and handle
+  it (`preventDefault`), so DevHub, which says over a frame what the frame
+  leaves unhandled, does not say it again. A refusal of the part (the
+  `error` of a `response`) is its sentence; anything else is a bug of the
+  page, shown with its stack. Its scripts must be of the frame's own origin
+  for that: on a DevHub whose frames are opaque-origin (before DevHub
+  `ede3c9b4`) Chromium hides what they throw ("Script error.") and drops
+  their rejections.
 - **Tests**: `test/page.test.ts` draws `page/` in Google Chrome (Playwright's
   `chrome` channel, or the browser `CHROME` names) with a fake part.
 - **Commands**: the palette's "Review: Open Current File" (`command.palette`

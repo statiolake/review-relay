@@ -72,6 +72,17 @@ function fakeDevhub(fixture: Fixture) {
     mode: "review", comments, summary: "", layout: "split", agent,
   });
   const tell = (message: unknown) => setTimeout(() => { for (const fn of listeners) fn(message); });
+  // DevHub's frame script says over the frame what the page leaves
+  // unhandled: an error event or a rejection no listener `preventDefault`ed,
+  // once every listener has had it.
+  const unhandled: string[] = [];
+  for (const type of ["error", "unhandledrejection"]) {
+    window.addEventListener(type, (event) => setTimeout(() => { if (!event.defaultPrevented) unhandled.push(type); }));
+  }
+  let refusal: string | null = null;
+  w.__unhandled = unhandled;
+  w.__refuse = (sentence: string) => { refusal = sentence; };
+  w.__tell = tell;
   w.__requests = requests;
   w.__setAgent = (next: Fixture["agent"] | null) => { agent = next; tell({ type: "snapshot", snapshot: snapshot() }); };
   w.devhub = {
@@ -94,6 +105,11 @@ function fakeDevhub(fixture: Fixture) {
         case "submit":
           value = agent?.name ?? null;
           break;
+      }
+      if (refusal !== null) {
+        tell({ type: "response", id: message.id, error: refusal });
+        refusal = null;
+        return;
       }
       tell({ type: "response", id: message.id, value });
     },
@@ -142,6 +158,34 @@ const noErrors = async (page: Page) => {
   expect(await page.locator("#error").isHidden()).toBe(true);
   expect((page as unknown as { errors: string[] }).errors).toEqual([]);
 };
+
+describe("a failure", () => {
+  const banner = (page: Page) => page.locator("#error-text").textContent();
+  const unhandled = (page: Page) => page.evaluate(() => (window as unknown as { __unhandled: string[] }).__unhandled);
+
+  it("refused by the part is its sentence in the banner, handled by the page", async () => {
+    const page = await open(WIDE);
+    await page.evaluate(() => (window as unknown as { __refuse: (s: string) => void }).__refuse("送り先の Agent がいません。"));
+    await page.locator("#submit-review").click();
+    await page.locator("#error").waitFor();
+    expect(await banner(page)).toBe("送り先の Agent がいません。");
+    await page.waitForTimeout(100);
+    expect(await unhandled(page)).toEqual([]);
+    await page.close();
+  });
+
+  it("of the page itself is shown with its stack, so it says where it broke, and is handled", async () => {
+    const page = await open(WIDE);
+    await page.evaluate(() => (window as unknown as { __tell: (m: unknown) => void }).__tell({ type: "bogus" }));
+    await page.locator("#error").waitFor();
+    expect(await banner(page)).toMatch(
+      /^Error: the review's part told what this page does not know: bogus\n\s+at told \(http:\/\/frame\.test\/app\.js:\d+:\d+\)/u,
+    );
+    await page.waitForTimeout(100);
+    expect(await unhandled(page)).toEqual([]);
+    await page.close();
+  });
+});
 
 describe("a wide page", () => {
   it("has the review's column, its filters and its foot; the header has no review actions", async () => {
