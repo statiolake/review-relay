@@ -223,7 +223,7 @@ else.
   DevHub's (messages to the Agent beside the area), not the core's
   threads, so it draws no `navigate` event. Its `ui` part
   (`devhub/src/ui/`, one bundled file for DevHub's UI part runner, no
-  Node) is the page in the right area (レビュー): one `ReviewPage` per
+  Node) is the page (レビュー), a pane of its own: one `ReviewPage` per
   Workspace's page (`review.ts`), each reaching that Workspace's `machine`
   part (`part("machine", { workspace })`), following while shown
   (`follow`/`unfollow`, `review.changed`); its tree is one `frame` of the

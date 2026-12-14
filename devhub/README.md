@@ -32,8 +32,8 @@ speaking `src/ui/frame.ts`'s messages).
   own picker (`ctx.browser.pickElement`, the `browser.pick` capability the
   `ui` part declares); the page is shown again after, picked or not
   (`pages.show`). The element picked is kept by the part until its comment
-  is written or stopped (the snapshot's `picked`): DevHub draws a side
-  tab's frame anew when it is shown again, and the composer opens from it.
+  is written or stopped (the snapshot's `picked`): DevHub draws a
+  page's frame anew when it is shown again, and the composer opens from it.
   What DevHub answers (the page's URL and title, a selector, an XPath, the
   tag, its text, its box; no picture) is kept with the comment in the review's
   state (`elements`, one id count with the comments on lines), listed under
@@ -66,24 +66,24 @@ speaking `src/ui/frame.ts`'s messages).
   diff to try again (the core not answering); a diff the core refuses and a
   path whose blob git no longer has are dropped and logged. DevHub then
   deletes `refs/devhub-review/<id>` and the key.
-- **When it starts** (DevHub's extension API 3): the manifest lists no
-  `activation`. DevHub starts the extension the first time its page is
-  opened (its tab brought to the front, or `show_page:statiolake/review-relay`)
-  or one of its commands runs (the palette's entry, the task entry), and
-  not before.
-- **Its tab**: whether レビュー is a tab of every Workspace's right area is
-  the person's choice in `settings.toml`, not the manifest's:
-  `page = "always"` (the default) keeps it there; `page = "on_demand"`
-  gives it a tab only once `show_page:statiolake/review-relay` (or 差分を開く)
-  opens it, closed again with its ✕ or `close_page:statiolake/review-relay`.
+- **When it starts**: the manifest lists no `activation`. DevHub starts
+  the extension the first time its page is opened
+  (`show_page:statiolake/review-relay`) or one of its commands runs (the
+  palette's entry, the task entry), and not before.
+- **Its pane** (DevHub's extension API 4, since 0.11.0): レビュー is a pane
+  of its own in the Workspace's layout, no longer a tab of the right area.
+  `show_page:statiolake/review-relay` (or 差分を開く) opens it right of the
+  focused pane, or shows the pane it already has; it is moved, resized,
+  zoomed and closed as any pane, and closing it does not end the
+  extension. The `page = "always"` / `"on_demand"` line of `settings.toml`
+  is gone: DevHub refuses it, so remove it.
 
   ```toml
   [extensions."statiolake/review-relay"]
-  version = "v0.10.0"
-  page = "always"
+  version = "v0.11.0"
   ```
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
-  DevHub `7270b509`), and the manifest is written for DevHub's extension
-  API 3 (`apiVersion: 3`). This release needs a DevHub with API 3: an older
+  DevHub `adef77ea`), and the manifest is written for DevHub's extension
+  API 4 (`apiVersion: 4`). This release needs a DevHub with API 4: an older
   one refuses the manifest at install ("written for DevHub's extension API
-  3"), and a DevHub with API 3 refuses the releases before 0.10.0.
+  4"), and a DevHub with API 4 refuses the releases before 0.11.0.

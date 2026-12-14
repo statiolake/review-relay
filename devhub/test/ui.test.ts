@@ -107,7 +107,6 @@ async function shown(
   let pagesShown = 0;
   let picks = 0;
   const page = {
-    placement: "side",
     render: (regions: readonly PageNode[]) => trees.push(regions),
     onAction: () => ({ dispose() {} }),
     onDidShow: (fn: () => void) => ((handlers.show = fn), { dispose() {} }),

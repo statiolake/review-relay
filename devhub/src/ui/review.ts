@@ -148,7 +148,7 @@ export class ReviewPage {
     await this.#io.machine(MACHINE.unfollow);
   }
 
-  /** Shows the page (its tab), as the person asking for it does. */
+  /** Shows the page (its pane), as the person asking for it does. */
   reveal(): void {
     this.#page.reveal();
   }

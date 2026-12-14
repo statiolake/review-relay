@@ -31,7 +31,7 @@ const part: PartModule = {
     });
     // The palette's "Review: Open Current File" (manifest `command.palette`): the
     // review of the Editor's current file at its cursor (`ui.active`).
-    ctx.commands.register("file", async () => {
+    const openFile = async (): Promise<void> => {
       const active = await ctx.ui.active();
       if (active === undefined) {
         ctx.ui.notify("warning", "エディタで開いているファイルがありません。");
@@ -44,15 +44,23 @@ const part: PartModule = {
       }
       await review.followEditor(true);
       review.reveal();
+    };
+    ctx.commands.register("file", openFile, {
+      title: "Show the Editor's current file in the review, at its cursor",
     });
     // 差分を開く, a task entry (manifest `command.task`): the task's
-    // Workspace shown with this page, beside the task's Agent.
-    ctx.commands.register("open", async (_args, context) => {
-      const workspace = context?.task.workspace;
-      if (workspace === undefined)
-        throw new Error("差分を開く runs on a task with an open Workspace");
-      await ctx.pages.show(workspace);
-    });
+    // Workspace shown with this page: its pane there, else a new pane
+    // right of the focused one.
+    ctx.commands.register(
+      "open",
+      async (_args, context) => {
+        const workspace = context?.task.workspace;
+        if (workspace === undefined)
+          throw new Error("差分を開く runs on a task with an open Workspace");
+        await ctx.pages.show(workspace);
+      },
+      { title: "Show a task's Workspace with its review" },
+    );
     // A file link beside an Agent: in the review, at its line.
     ctx.links.handleFile(async (workspace, file, line) => {
       const review = pages.get(workspace.id);

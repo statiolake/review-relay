@@ -154,14 +154,20 @@ describe("DevHub's viewed marks, imported once", () => {
 describe("差分を開く (command.task)", () => {
   function ui() {
     const commands = new Map<string, (args: readonly string[], context?: unknown) => unknown>();
+    const titles = new Map<string, string | undefined>();
     const shown: string[] = [];
     const ignore = () => undefined;
     const ctx = {
       handle: ignore,
       ui: { onDidChangeTheme: ignore },
       commands: {
-        register: (id: string, run: (args: readonly string[], context?: unknown) => unknown) => {
+        register: (
+          id: string,
+          run: (args: readonly string[], context?: unknown) => unknown,
+          options?: { title?: string },
+        ) => {
           commands.set(id, run);
+          titles.set(id, options?.title);
         },
       },
       links: { handleFile: ignore },
@@ -174,8 +180,14 @@ describe("差分を開く (command.task)", () => {
       },
     } as unknown as ExtensionContext;
     activate(ctx);
-    return { commands, shown };
+    return { commands, shown, titles };
   }
+
+  it("says each command in one line, for the command line's completion and --help", () => {
+    const { titles } = ui();
+    expect([...titles.keys()].sort()).toEqual(["file", "open"]);
+    for (const title of titles.values()) expect(title).toMatch(/^\S.*\S$/u);
+  });
 
   it("shows the task's Workspace with the review page", async () => {
     const { commands, shown } = ui();

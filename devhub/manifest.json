@@ -1,8 +1,8 @@
 {
   "name": "review",
   "title": "Review Relay",
-  "version": "0.10.0",
-  "apiVersion": 3,
+  "version": "0.11.0",
+  "apiVersion": 4,
   "command": {
     "part": "ui",
     "palette": [
@@ -14,8 +14,7 @@
   },
   "page": {
     "title": "レビュー",
-    "icon": "diff",
-    "placement": "side"
+    "icon": "diff"
   },
   "parts": {
     "ui": {
