@@ -95,7 +95,7 @@ speaking `src/ui/frame.ts`'s messages).
 
   ```toml
   [extensions."statiolake/review-relay"]
-  version = "v0.11.0"
+  version = "v0.12.0"
   ```
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
   DevHub `681f0b8c`), and the manifest is written for DevHub's extension
