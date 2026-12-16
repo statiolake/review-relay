@@ -11,6 +11,9 @@ import type { Comment, ElementComment, FilesAnswer, PickedElement, ReviewState, 
 /** The page's one region: the frame. */
 export const FRAME_ID = "review";
 
+/** The Agent the person chose to send to: a key of the Workspace's storage (`workspace.storage`). */
+export const AGENT_KEY = "agent";
+
 /** How the code is laid out; the person's choice, kept DevHub-wide (`ctx.storage`). */
 export type Layout = "inline" | "split";
 export const LAYOUT_KEY = "layout";
@@ -33,6 +36,9 @@ export interface Snapshot {
   /** The review's overall comment, as written so far (kept by the part, not stored). */
   readonly summary: string;
   readonly layout: Layout;
+  /** The Workspace's Agents, for the person to choose the one a send goes to. */
+  readonly agents: readonly { readonly id: string; readonly name: string }[];
+  /** The Agent a send goes to: the person's choice while it is one of `agents`, else the one beside; none when neither is. */
   readonly agent: AgentShown | null;
 }
 

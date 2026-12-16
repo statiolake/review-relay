@@ -17,7 +17,8 @@ const commandKey = event => MAC ? event.metaKey && !event.ctrlKey : event.ctrlKe
 const commandNotation = key => `<${MAC ? 'D' : 'C'}-${key}>`;
 
 const state = {
-  ready: false,
+  ready: false,       // hello answered: the snapshot below is the review as read
+  loading: null,      // hello's request while it is out; null once answered or refused
   snapshot: null,     // src/ui/frame.ts Snapshot: the scope, the toggles, the comments, the Agent
   files: [],          // ReviewFile[] of the scope
   diff: null,         // FilesAnswer.diff
@@ -388,7 +389,40 @@ function renderTools() {
   const submitLabel = pending ? `レビューを送信 (${pending})` : 'レビューを送信';
   $('#submit-review').textContent = submitLabel;
   $('#header-submit').textContent = submitLabel;
-  $('#agent').replaceChildren(...(snapshot.agent ? [el('span', { class: 'label' }, '送り先'), agentPill(snapshot.agent)] : [agentPill(null)]));
+  renderAgent(snapshot);
+}
+
+/**
+ * Where a send goes (送り先): the Agent chosen, as a pill, and with two or
+ * more Agents in the Workspace a choice of them (kept by the part, in the
+ * Workspace's storage). With none, what to do.
+ */
+function renderAgent(snapshot) {
+  const agents = snapshot.agents;
+  const focused = document.activeElement?.classList.contains('agent-choice') && $('#agent').contains(document.activeElement);
+  const line = [el('span', { class: 'label' }, '送り先')];
+  if (agents.length >= 2) line.push(agentChoice(agents, snapshot.agent));
+  if (snapshot.agent) line.push(agentPill(snapshot.agent, agents.length >= 2));
+  else if (agents.length < 2) line.splice(0, 1, agentPill(null));
+  $('#agent').replaceChildren(...line);
+  // The keyboard stays on the choice drawn anew.
+  if (focused) $('#agent .agent-choice')?.focus();
+}
+
+// The Workspace's Agents as DevHub has them now, asked as the pointer comes
+// to the line, before the person opens the choice.
+$('#agent').addEventListener('pointerenter', () => {
+  if (state.ready) api('agents').catch(error => toast(error.message));
+});
+
+function agentChoice(agents, chosen) {
+  const select = el('select', { class: 'agent-choice', title: '送り先の Agent を選ぶ' },
+    ...(chosen ? [] : [el('option', { value: '', selected: true, disabled: true }, '選んでください')]),
+    ...agents.map(agent => el('option', { value: agent.id, selected: agent.id === chosen?.id }, agent.name)));
+  select.addEventListener('change', () => {
+    api('chooseAgent', { id: select.value }).catch(error => toast(error.message));
+  });
+  return select;
 }
 
 /**
@@ -399,9 +433,10 @@ function renderTools() {
  * it when it was closed, and says so itself when it cannot. Without one it is
  * the same pill, not a link.
  */
-function agentPill(agent) {
-  if (!agent) return el('span', { class: 'pill missing' }, '送り先の Agent がいません');
-  const content = [icon('agent', 12), el('span', { class: 'name' }, agent.name)];
+function agentPill(agent, chosen = false) {
+  if (!agent) return el('span', { class: 'pill missing' }, 'このワークスペースに Agent がいません。Agent を起動してください。');
+  // Beside the choice, which names it, the pill is the link alone.
+  const content = chosen ? [icon('agent', 12)] : [icon('agent', 12), el('span', { class: 'name' }, agent.name)];
   if (!agent.link) return el('span', { class: 'pill', 'data-agent': agent.id, title: `送り先の Agent: ${agent.name}` }, ...content);
   return el('button', {
     type: 'button',
@@ -2343,9 +2378,32 @@ document.addEventListener('keydown', event => {
 
 // ---- Startup ----------------------------------------------------------------
 
-(async () => {
-  renderKeys();
-  const hello = await api('hello');
+// Until hello is answered there is no review to act on: what the person does
+// waits for it, and a refused hello (the review could not be read) is asked
+// again by the next thing they do. Nothing is drawn as an empty review.
+for (const type of ['click', 'pointerdown', 'keydown', 'change', 'input', 'submit']) {
+  window.addEventListener(type, event => {
+    if (state.ready || event.target instanceof Node && $('#error').contains(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (type !== 'click' && type !== 'keydown') return;
+    if (state.loading) toast('レビューを読み込んでいます。');
+    else start();
+  }, true);
+}
+
+async function start() {
+  state.loading = api('hello');
+  let hello;
+  try {
+    hello = await state.loading;
+  } catch (error) {
+    // Said in the banner, with what to do; no review is drawn in its place.
+    throw new Refusal(`レビューを読み込めませんでした: ${error.message}\nページをクリックすると読み直します。`);
+  } finally {
+    state.loading = null;
+  }
+  $('#error').hidden = true;
   applyTheme(hello.theme);
   state.snapshot = hello.snapshot;
   state.comments = hello.snapshot.comments;
@@ -2358,4 +2416,7 @@ document.addEventListener('keydown', event => {
   takeFiles(hello);
   renderView();
   for (const message of early.splice(0)) told(message);
-})();
+}
+
+renderKeys();
+start();

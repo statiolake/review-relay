@@ -222,6 +222,13 @@ export const MACHINE = {
   stateSet: "state.set",
 } as const;
 
+/**
+ * `state.set(next, read)` writes `next` only over `read`, the state the
+ * caller read: when what is kept is no longer that, it is refused with a
+ * sentence carrying this, and nothing is written.
+ */
+export const STATE_CHANGED = "the review's state changed since it was read";
+
 /** What the `machine` part calls on the `ui` part. */
 export const UI = {
   /** `Changed`: the followed scope's files changed (or the read failed). */

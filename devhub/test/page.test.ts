@@ -43,6 +43,10 @@ const FIXTURE = {
     { id: 3, path: "src/a.ts", side: "new", start: 20, end: 21, quote: "line 20", body: "まとめる", kind: "comment", state: "pending" },
   ],
   agent: { id: "agent-1", name: "Claude 1", link: "devhub:agent/agent-1" as string | null },
+  /** The Workspace's Agents, to choose the one a send goes to from. */
+  agents: [{ id: "agent-1", name: "Claude 1" }] as { id: string; name: string }[],
+  /** How many times `hello` is refused (the review could not be read) before it is answered. */
+  helloRefusals: 0,
   /** The element the part keeps as picked when the page loads (the snapshot's `picked`). */
   picked: null as unknown,
   theme: {
@@ -72,10 +76,12 @@ function fakeDevhub(fixture: Fixture) {
   let picked: unknown = null;
   let kept: unknown = fixture.picked;
   let agent: Fixture["agent"] | null = fixture.agent;
+  let agents = fixture.agents;
+  let helloRefusals = fixture.helloRefusals;
   let nextId = 10;
   const snapshot = () => ({
     root: "/work", scope: { kind: "branch" }, recent: [], list: "tree", sinceViewed: false, onlyUnviewed: false,
-    mode: "review", comments, elements, picked: kept, summary: "", layout: "split", agent,
+    mode: "review", comments, elements, picked: kept, summary: "", layout: "split", agents, agent,
   });
   const tell = (message: unknown) => setTimeout(() => { for (const fn of listeners) fn(message); });
   // DevHub's frame script says over the frame what the page leaves
@@ -93,14 +99,30 @@ function fakeDevhub(fixture: Fixture) {
   w.__pick = (element: unknown) => { picked = element; };
   w.__keep = (element: unknown) => { kept = element; tell({ type: "snapshot", snapshot: snapshot() }); };
   w.__setAgent = (next: Fixture["agent"] | null) => { agent = next; tell({ type: "snapshot", snapshot: snapshot() }); };
+  w.__setAgents = (next: Fixture["agents"], chosen: Fixture["agent"] | null) => {
+    agents = next;
+    agent = chosen;
+    tell({ type: "snapshot", snapshot: snapshot() });
+  };
   w.devhub = {
     post(message: { id: number; op: string; args: Record<string, unknown> }) {
       requests.push({ op: message.op, args: message.args });
       let value: unknown = null;
       switch (message.op) {
         case "hello":
+          if (helloRefusals > 0) {
+            helloRefusals -= 1;
+            refusal = "storage.json cannot be read";
+            break;
+          }
           value = { snapshot: snapshot(), files: fixture.files, error: null, theme: fixture.theme };
           break;
+        case "chooseAgent": {
+          const chosen = agents.find((one) => one.id === message.args.id);
+          if (chosen) agent = { ...chosen, link: `devhub:agent/${chosen.id}` };
+          tell({ type: "snapshot", snapshot: snapshot() });
+          break;
+        }
         case "view":
           value = (fixture.views as Record<string, unknown>)[message.args.path as string];
           break;
@@ -156,7 +178,11 @@ afterAll(async () => {
   await browser?.close();
 });
 
-async function open(viewport: { width: number; height: number }, fixture: Fixture = FIXTURE): Promise<Page> {
+async function open(
+  viewport: { width: number; height: number },
+  fixture: Fixture = FIXTURE,
+  drawn = true,
+): Promise<Page> {
   const page = await browser.newPage({ viewport });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -168,6 +194,7 @@ async function open(viewport: { width: number; height: number }, fixture: Fixtur
   });
   await page.addInitScript(fakeDevhub, fixture);
   await page.goto(`${ORIGIN}/index.html`);
+  if (!drawn) return page;
   try {
     await page.locator("#content .row").first().waitFor({ timeout: 10_000 });
   } catch (error) {
@@ -191,10 +218,12 @@ describe("a failure", () => {
 
   it("refused by the part is its sentence in the banner, handled by the page", async () => {
     const page = await open(WIDE);
-    await page.evaluate(() => (window as unknown as { __refuse: (s: string) => void }).__refuse("送り先の Agent がいません。"));
+    await page.evaluate(() =>
+      (window as unknown as { __refuse: (s: string) => void }).__refuse("このワークスペースに Agent がいません。Agent を起動してください。"),
+    );
     await page.locator("#submit-review").click();
     await page.locator("#error").waitFor();
-    expect(await banner(page)).toBe("送り先の Agent がいません。");
+    expect(await banner(page)).toBe("このワークスペースに Agent がいません。Agent を起動してください。");
     await page.waitForTimeout(100);
     expect(await unhandled(page)).toEqual([]);
     await page.close();
@@ -377,7 +406,52 @@ describe("a reply in the code", () => {
   });
 });
 
+describe("a review not read yet", () => {
+  it("is said in the banner, not drawn as an empty review; what the person does waits, and asks for it again", async () => {
+    const page = await open(WIDE, { ...FIXTURE, helloRefusals: 1 }, false);
+    await page.locator("#error").waitFor();
+    expect(await page.locator("#error-text").textContent()).toBe(
+      "レビューを読み込めませんでした: storage.json cannot be read\nページをクリックすると読み直します。",
+    );
+    // The toggle of the issue: no TypeError, no request on a review not read.
+    await page.locator("#only-unviewed").click();
+    await page.locator("#content .row").first().waitFor({ timeout: 10_000 });
+    const ops = (await requests(page)).map((one) => one.op);
+    expect(ops.filter((op) => op === "hello")).toHaveLength(2);
+    expect(ops).not.toContain("set");
+    await noErrors(page);
+    await page.close();
+  });
+});
+
 describe("the Agent the review goes to", () => {
+  it("is chosen among the Workspace's Agents when it has two or more, the choice sent to the part", async () => {
+    const page = await open(WIDE, {
+      ...FIXTURE,
+      agents: [
+        { id: "agent-1", name: "Claude 1" },
+        { id: "agent-2", name: "Codex 2" },
+      ],
+    });
+    const choice = page.locator("#panel #agent select.agent-choice");
+    expect(await choice.locator("option").allInnerTexts()).toEqual(["Claude 1", "Codex 2"]);
+    expect(await choice.inputValue()).toBe("agent-1");
+    await choice.selectOption("agent-2");
+    await expect
+      .poll(async () => (await requests(page)).filter((one) => one.op === "chooseAgent"))
+      .toEqual([{ op: "chooseAgent", args: { id: "agent-2" } }]);
+    await expect.poll(() => page.locator("#panel #agent .pill").getAttribute("data-agent")).toBe("agent-2");
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("says what to do when the Workspace has no Agent", async () => {
+    const page = await open(WIDE, { ...FIXTURE, agent: null as unknown as Fixture["agent"], agents: [] });
+    expect(await page.locator("#panel #agent").innerText()).toBe("このワークスペースに Agent がいません。Agent を起動してください。");
+    await noErrors(page);
+    await page.close();
+  });
+
   it("is a pill: a glyph and the name on a hairline, round-ended chip", async () => {
     const page = await open(WIDE);
     const agent = page.locator("#panel #agent");

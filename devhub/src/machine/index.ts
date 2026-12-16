@@ -157,7 +157,7 @@ export function activate(ctx: ExtensionContext): void {
   ctx.handle(MACHINE.stateGet, async () => (await readState(workspace.storage)) as unknown as Json);
   ctx.handle(
     MACHINE.stateSet,
-    async (value) => (await writeState(workspace.storage, value)) as unknown as Json,
+    async (value, read) => (await writeState(workspace.storage, value, read)) as unknown as Json,
   );
 }
 

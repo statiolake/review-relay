@@ -249,6 +249,7 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
    and the name on a hairline pill, the ink's wash for its ground. */
 .agent-line { display: flex; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; padding: 0 8px 6px; color: var(--fg-3); font-size: 12px; }
 .agent-line .label { flex: none; }
+.agent-line .agent-choice { min-width: 0; max-width: 60%; height: 22px; font-size: 12px; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; height: 18px; padding: 0 7px;
   border-radius: 999px; background: color-mix(in srgb, var(--fg) 6%, transparent);

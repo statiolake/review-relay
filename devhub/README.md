@@ -19,6 +19,21 @@ speaking `src/ui/frame.ts`'s messages).
   replies (a new comment on the same lines, also offered on a comment in the
   code), and the overall comment, how comments are sent and the Agent move
   into it. `C` opens it (on a wide page, `C` shows or hides the column).
+- **Choosing the Agent** (送り先): with two or more Agents in the Workspace
+  (`agents.list`, DevHub `681f0b8c`) the page offers them in a choice; the
+  person's choice is kept in the Workspace's storage (`agent`) and sends go
+  to it while it is one of the Workspace's Agents, else to the one beside
+  (`agents.beside`). With no Agent the page says so and to start one; with
+  Agents but none chosen or beside, it asks to choose. On a DevHub without
+  `agents.list` (found by the call's presence) the one beside is the only
+  one offered.
+- **The review's state** is read before anything acts on it: until the
+  page's `hello` is answered what the person does waits (a click asks for
+  it again when it was refused, the reason in the banner), and the part
+  refuses every request on a review it could not read. `state.set` writes
+  only over the state its writer read: a review changed elsewhere since (the
+  same folder's page in another Workspace) is refused, read again and said,
+  never written over.
 - **The Agent** the review goes to (送り先) is a link chip, as DevHub draws
   a place (its `devhub:` link chip): a click, Enter or Space has DevHub
   follow the Agent's `devhub:agent/<id>` link (`links.open`, the
@@ -83,7 +98,7 @@ speaking `src/ui/frame.ts`'s messages).
   version = "v0.11.0"
   ```
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
-  DevHub `adef77ea`), and the manifest is written for DevHub's extension
+  DevHub `681f0b8c`), and the manifest is written for DevHub's extension
   API 4 (`apiVersion: 4`). This release needs a DevHub with API 4: an older
   one refuses the manifest at install ("written for DevHub's extension API
   4"), and a DevHub with API 4 refuses the releases before 0.11.0.

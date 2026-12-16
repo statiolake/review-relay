@@ -28,6 +28,7 @@ import type {
   ViewAnswer,
 } from "../src/machine/protocol.js";
 import { INITIAL_STATE, STATE_KEY } from "../src/machine/state.js";
+import { STATE_CHANGED } from "../src/machine/protocol.js";
 
 const REPOSITORY = join(import.meta.dirname, "..", "..");
 
@@ -357,7 +358,8 @@ describe("the machine part", () => {
         },
       ],
     };
-    expect(await part.call("state.set", state as unknown as Json)).toEqual(state);
+    // Each write is over the state its writer read: none kept reads as the initial one.
+    expect(await part.call("state.set", state as unknown as Json, INITIAL_STATE as unknown as Json)).toEqual(state);
     // Comments on elements are kept with the rest, one id count for both.
     const withElements: ReviewState = {
       ...state,
@@ -380,35 +382,47 @@ describe("the machine part", () => {
         },
       ],
     };
-    expect(await part.call("state.set", withElements as unknown as Json)).toEqual(withElements);
+    expect(await part.call("state.set", withElements as unknown as Json, state as unknown as Json)).toEqual(
+      withElements,
+    );
+    // Over a state its writer did not read (changed elsewhere since), nothing is written.
     await expect(
-      part.call("state.set", { ...withElements, nextId: 3 } as unknown as Json),
+      part.call("state.set", INITIAL_STATE as unknown as Json, state as unknown as Json),
+    ).rejects.toThrow(STATE_CHANGED);
+    expect(part.stored.get(STATE_KEY)).toEqual(withElements);
+    await expect(
+      part.call("state.set", { ...withElements, nextId: 3 } as unknown as Json, withElements as unknown as Json),
     ).rejects.toThrow("the review's state: nextId must be above every comment's id (3)");
     await expect(
       part.call("state.set", {
         ...withElements,
         elements: [{ ...withElements.elements[0], id: 2 }],
-      } as unknown as Json),
+      } as unknown as Json, withElements as unknown as Json),
     ).rejects.toThrow("the review's state: comments' id 2 must be used once");
     await expect(
       part.call("state.set", {
         ...withElements,
         elements: [{ ...withElements.elements[0], element: { tag: "button" } }],
-      } as unknown as Json),
+      } as unknown as Json, withElements as unknown as Json),
     ).rejects.toThrow("the review's state: elements[0].element.box must be an object");
     // A state kept before comments on elements were has none.
     const { elements: _none, ...before } = state;
-    expect(await part.call("state.set", before as unknown as Json)).toEqual(state);
+    expect(await part.call("state.set", before as unknown as Json, withElements as unknown as Json)).toEqual(state);
     expect(part.stored.get(STATE_KEY)).toEqual(state);
     expect(await part.call<ReviewState>("state.get")).toEqual(state);
 
     await expect(
-      part.call("state.set", { ...state, nextId: 2 } as unknown as Json),
+      part.call("state.set", { ...state, nextId: 2 } as unknown as Json, state as unknown as Json),
     ).rejects.toThrow("the review's state: nextId must be above every comment's id (2)");
     // What was kept and is not a state is said, not taken for none.
     part.stored.set(STATE_KEY, { version: 1, list: "tree" });
     await expect(part.call("state.get")).rejects.toThrow(
       "the review's state: recent must be a list of revisions",
     );
+    // ... and never written over.
+    await expect(
+      part.call("state.set", state as unknown as Json, INITIAL_STATE as unknown as Json),
+    ).rejects.toThrow("the review's state: recent must be a list of revisions");
+    expect(part.stored.get(STATE_KEY)).toEqual({ version: 1, list: "tree" });
   });
 });

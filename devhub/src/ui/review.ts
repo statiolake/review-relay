@@ -9,6 +9,7 @@
 import type { FrameHandle, Json, Log, Page, Theme } from "@devhub/api";
 import {
   MACHINE,
+  STATE_CHANGED,
   type Changed,
   type Comment,
   type ElementComment,
@@ -43,8 +44,14 @@ import { absoluteIn, relativeTo, type EditorAt } from "./navigate.js";
 export interface ReviewIo {
   /** A method of this Workspace's `machine` part (`protocol.ts`). */
   machine<T extends Json | void>(method: string, ...args: Json[]): Promise<T>;
-  /** The Agent beside the Workspace, if one is. */
-  beside(): Promise<{ readonly id: string; readonly name: string } | undefined>;
+  /** The Agent beside the Workspace (`agents.beside`), if one is: what a send goes to unless the person chose another. */
+  beside(): Promise<AgentRef | undefined>;
+  /** Every Agent of the Workspace (`agents.list`), in the Sidebar's order. */
+  agents(): Promise<readonly AgentRef[]>;
+  /** The Agent the person chose to send to, as kept in the Workspace's storage; `undefined` when they chose none. */
+  chosenAgent(): Promise<string | undefined>;
+  /** Keeps the person's choice of the Agent to send to. */
+  chooseAgent(id: string): Promise<void>;
   send(agent: string, text: string): Promise<void>;
   texts(): Texts;
   /** The theme and the Editor's font (`ui.theme()`). */
@@ -74,6 +81,20 @@ export interface ReviewIo {
   showPage(): Promise<void>;
   readonly log: Log;
 }
+
+/** An Agent as DevHub names it to an extension. */
+export interface AgentRef {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** Said when the Workspace has no Agent to send to. */
+export const NO_AGENT = "このワークスペースに Agent がいません。Agent を起動してください。";
+/** Said when the Workspace has Agents but none is chosen or beside the page. */
+export const CHOOSE_AGENT = "送り先の Agent を選んでください。";
+/** Said when the review changed elsewhere after this page read it: nothing was written over it. */
+export const CHANGED_ELSEWHERE =
+  "このワークスペースのレビューが、この画面で読んだあとに別の場所で変わりました。読み直したので、もう一度操作してください。";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -108,7 +129,10 @@ export class ReviewPage {
    */
   #picked: PickedElement | undefined;
   #layout: Layout | undefined;
-  #agent: { readonly id: string; readonly name: string } | undefined;
+  /** The Agent a send goes to: the person's choice while it is in `#agents`, else the one beside. */
+  #agent: AgentRef | undefined;
+  /** The Workspace's Agents, as last asked. */
+  #agents: readonly AgentRef[] = [];
   #shown = false;
   /** The Editor's place last taken or given (`file:line`): a show with the same one leaves the review where it is. */
   #editorSeen: string | undefined;
@@ -136,7 +160,7 @@ export class ReviewPage {
   async show(): Promise<void> {
     this.#shown = true;
     const state = await this.#stateRead();
-    this.#agent = await this.#io.beside();
+    await this.#agentsRead();
     this.#snapshot();
     if (!this.#shown) return;
     await this.#io.machine(MACHINE.follow, state.scope as unknown as Json);
@@ -242,6 +266,8 @@ export class ReviewPage {
 
   /** A request of the frame's; its answer, or a rejection with the sentence it shows. */
   async handle(op: string, args: Readonly<Record<string, Json>>): Promise<Json> {
+    // Every request works on the review as read: one that could not be read
+    // is refused here, and nothing is written over it.
     const state = await this.#stateRead();
     switch (op) {
       case "hello":
@@ -321,6 +347,23 @@ export class ReviewPage {
         await this.#io.openEditor(file, line);
         return null;
       }
+      case "agents":
+        await this.#agentsRead();
+        this.#snapshot();
+        return null;
+      case "chooseAgent": {
+        const id = text(args.id, "id");
+        await this.#agentsRead();
+        const agent = this.#agents.find((one) => one.id === id);
+        if (agent === undefined) {
+          this.#snapshot();
+          throw new Error("その Agent はもうこのワークスペースにいません。");
+        }
+        await this.#io.chooseAgent(id);
+        this.#agent = agent;
+        this.#snapshot();
+        return null;
+      }
       case "openAgent": {
         const id = text(args.id, "id");
         if (id === "") throw new Error("id must not be empty");
@@ -359,6 +402,7 @@ export class ReviewPage {
       picked: this.#picked ?? null,
       summary: this.#summary,
       layout: this.#layout,
+      agents: this.#agents,
       agent:
         this.#agent === undefined
           ? null
@@ -409,9 +453,30 @@ export class ReviewPage {
     }
   }
 
+  /**
+   * Writes `next` over the state this page read, and only over it: the
+   * machine part refuses when what is kept is no longer that (changed
+   * elsewhere), and the page then reads it again and says so, never
+   * writing over what it has not read.
+   */
   async #save(next: ReviewState): Promise<void> {
-    await this.#io.machine(MACHINE.stateSet, next as unknown as Json);
-    this.#state = next;
+    const read = this.#state;
+    if (read === undefined) throw new Error("the review's state is written before it was read");
+    let kept: ReviewState;
+    try {
+      kept = (await this.#io.machine<Json>(
+        MACHINE.stateSet,
+        next as unknown as Json,
+        read as unknown as Json,
+      )) as unknown as ReviewState;
+    } catch (error: unknown) {
+      if (!message(error).includes(STATE_CHANGED)) throw error;
+      this.#state = undefined;
+      await this.#stateRead();
+      this.#snapshot();
+      throw new Error(CHANGED_ELSEWHERE);
+    }
+    this.#state = kept;
   }
 
   async #view(path: string, full: boolean): Promise<ViewAnswer> {
@@ -539,12 +604,29 @@ export class ReviewPage {
     return now ? this.#agent!.name : null;
   }
 
-  /** The Agent beside the area now; with none, the refusal. */
-  async #recipient(): Promise<{ readonly id: string; readonly name: string }> {
-    this.#agent = await this.#io.beside();
+  /**
+   * The Workspace's Agents and the one a send goes to: the person's choice
+   * (the Workspace's storage) while it is one of them, else the one beside
+   * the Workspace's pages.
+   */
+  async #agentsRead(): Promise<void> {
+    const [agents, chosen, beside] = await Promise.all([
+      this.#io.agents(),
+      this.#io.chosenAgent(),
+      this.#io.beside(),
+    ]);
+    this.#agents = agents;
+    this.#agent =
+      agents.find((one) => one.id === chosen) ??
+      (beside === undefined ? undefined : (agents.find((one) => one.id === beside.id) ?? beside));
+  }
+
+  /** The Agent a send goes to now; with none, the refusal saying what to do. */
+  async #recipient(): Promise<AgentRef> {
+    await this.#agentsRead();
     if (this.#agent === undefined) {
       this.#snapshot();
-      throw new Error("送り先の Agent がいません。");
+      throw new Error(this.#agents.length === 0 ? NO_AGENT : CHOOSE_AGENT);
     }
     return this.#agent;
   }

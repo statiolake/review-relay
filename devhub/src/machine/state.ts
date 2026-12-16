@@ -9,7 +9,13 @@
  */
 import type { Json, Storage } from "@devhub/api";
 import { parseScope } from "./scope.js";
-import { parseElement, type Comment, type ElementComment, type ReviewState } from "./protocol.js";
+import {
+  parseElement,
+  STATE_CHANGED,
+  type Comment,
+  type ElementComment,
+  type ReviewState,
+} from "./protocol.js";
 
 export const STATE_KEY = "review";
 
@@ -136,12 +142,22 @@ export async function readState(storage: StateStorage): Promise<ReviewState> {
   return kept === undefined ? INITIAL_STATE : parseState(kept);
 }
 
-/** Keeps `value`, checked; what is kept is what `readState` gives back. */
+/**
+ * Keeps `value`, checked, over `read`: the state the caller read and
+ * changed. When what is kept is no longer `read` (written elsewhere since),
+ * nothing is written and the refusal says so (`STATE_CHANGED`): a state
+ * never goes over one its writer has not read. What is kept is what
+ * `readState` gives back.
+ */
 export async function writeState(
   storage: StateStorage,
   value: unknown,
+  read: unknown,
 ): Promise<ReviewState> {
   const state = parseState(value);
+  const was = parseState(read);
+  const kept = await readState(storage);
+  if (JSON.stringify(kept) !== JSON.stringify(was)) throw new Error(STATE_CHANGED);
   await storage.set(STATE_KEY, state as unknown as Json);
   return state;
 }

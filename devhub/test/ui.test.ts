@@ -11,7 +11,7 @@ import type {
   ViewAnswer,
 } from "../src/machine/protocol.js";
 import { FRAME_ID, type Hello } from "../src/ui/frame.js";
-import { ReviewPage } from "../src/ui/review.js";
+import { CHANGED_ELSEWHERE, CHOOSE_AGENT, NO_AGENT, ReviewPage, type AgentRef } from "../src/ui/review.js";
 
 const TEXTS = {
   review_comment: "C ({ROOT}):\n{COMMENT}",
@@ -84,7 +84,15 @@ type Told = { type: string } & Record<string, unknown>;
 async function shown(
   options: {
     files?: FilesAnswer;
+    /** `false`: the Workspace has no Agent. */
     agent?: boolean;
+    /** The Workspace's Agents (default: Claude, a1), and the one beside (default: the first). */
+    agents?: readonly AgentRef[];
+    beside?: AgentRef | undefined;
+    /** The Agent chosen, as kept in the Workspace's storage. */
+    chosen?: string;
+    /** `state.get` refuses with this. */
+    unreadable?: string;
     state?: Partial<ReviewState>;
     links?: boolean;
     picked?: typeof ELEMENT | "nothing" | "refused";
@@ -101,6 +109,11 @@ async function shown(
   const editor: { at?: { file: string; line: number }; modified: boolean } = { modified: false };
   let layout: "inline" | "split" | undefined;
   let state: ReviewState = { ...STATE, ...options.state };
+  const agents: readonly AgentRef[] =
+    options.agent === false ? [] : (options.agents ?? [{ id: "a1", name: "Claude" }]);
+  const beside = "beside" in options ? options.beside : agents[0];
+  let chosen = options.chosen;
+  let unreadable = options.unreadable;
   let files = options.files ?? filesOf(file("a.ts"));
   let frameListener: ((message: Json) => void) | undefined;
   const handlers: Record<string, () => void> = {};
@@ -127,8 +140,12 @@ async function shown(
     calls.push({ method, args });
     switch (method) {
       case "state.get":
+        if (unreadable !== undefined) throw new Error(unreadable);
         return state as unknown as Json;
       case "state.set":
+        // As the machine part does: only over the state the page read.
+        if (JSON.stringify(args[1]) !== JSON.stringify(state))
+          throw new Error("the review's state changed since it was read");
         state = args[0] as unknown as ReviewState;
         return state as unknown as Json;
       case "follow":
@@ -154,7 +171,12 @@ async function shown(
     page,
     {
       machine: machine as never,
-      beside: async () => (options.agent === false ? undefined : { id: "a1", name: "Claude" }),
+      beside: async () => beside,
+      agents: async () => agents,
+      chosenAgent: async () => chosen,
+      chooseAgent: async (id) => {
+        chosen = id;
+      },
       send: async (agent, text) => {
         sent.push({ agent, text });
       },
@@ -188,7 +210,7 @@ async function shown(
     },
     "/work",
   );
-  await review.show();
+  if (unreadable === undefined) await review.show();
   let nextId = 1;
   /** A request of the frame's, and its answer (a rejection carries the part's sentence). */
   const ask = async (op: string, args: Record<string, Json> = {}): Promise<Json> => {
@@ -223,6 +245,14 @@ async function shown(
     told: (type: string) => posts.filter((one) => one.type === type),
     last: (type: string) => posts.filter((one) => one.type === type).at(-1),
     state: () => state,
+    /** The state as kept, changed elsewhere (another page of the same folder). */
+    setState: (next: ReviewState) => {
+      state = next;
+    },
+    readable: () => {
+      unreadable = undefined;
+    },
+    chosen: () => chosen,
     pagesShown: () => pagesShown,
     picks: () => picks,
     layout: () => layout,
@@ -309,13 +339,84 @@ describe("the review page", () => {
     expect(q.state().comments[0]).toMatchObject({ kind: "question", state: "sent" });
   });
 
-  it("refuses to send with no Agent beside it, and keeps nothing", async () => {
+  it("refuses to send with no Agent in the Workspace, says to start one, and keeps nothing", async () => {
     const t = await shown({ agent: false, state: { mode: "single" } });
-    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).rejects.toThrow(
-      "送り先の Agent がいません。",
-    );
+    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).rejects.toThrow(NO_AGENT);
+    expect(NO_AGENT).toBe("このワークスペースに Agent がいません。Agent を起動してください。");
     expect(t.state().comments).toEqual([]);
-    expect(t.failures).toEqual(["comment: 送り先の Agent がいません。"]);
+    expect(t.failures).toEqual([`comment: ${NO_AGENT}`]);
+  });
+
+  it("offers the Workspace's Agents, the one beside chosen, and sends to the one the person chooses, kept", async () => {
+    const two = [
+      { id: "a1", name: "Claude" },
+      { id: "a2", name: "Codex" },
+    ];
+    const t = await shown({ agents: two, state: { mode: "single" } });
+    const hello = (await t.ask("hello")) as unknown as Hello;
+    expect(hello.snapshot.agents).toEqual(two);
+    expect(hello.snapshot.agent).toMatchObject({ id: "a1", name: "Claude" });
+    expect(await t.ask("chooseAgent", { id: "a2" })).toBeNull();
+    expect(t.chosen()).toBe("a2");
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { agent: { id: "a2", name: "Codex" } } });
+    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).toBe("Codex");
+    expect(t.sent.map((one) => one.agent)).toEqual(["a2"]);
+    await expect(t.ask("chooseAgent", { id: "gone" })).rejects.toThrow("その Agent はもうこのワークスペースにいません。");
+    expect(t.chosen()).toBe("a2");
+  });
+
+  it("sends to the Agent beside when the one chosen is no longer in the Workspace", async () => {
+    const t = await shown({ agents: [{ id: "a1", name: "Claude" }], chosen: "gone", state: { mode: "single" } });
+    const hello = (await t.ask("hello")) as unknown as Hello;
+    expect(hello.snapshot.agent).toMatchObject({ id: "a1" });
+    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).toBe("Claude");
+  });
+
+  it("asks the person to choose when the Workspace has Agents and none is beside or chosen", async () => {
+    const t = await shown({
+      agents: [
+        { id: "a1", name: "Claude" },
+        { id: "a2", name: "Codex" },
+      ],
+      beside: undefined,
+      state: { mode: "single" },
+    });
+    const hello = (await t.ask("hello")) as unknown as Hello;
+    expect(hello.snapshot.agent).toBeNull();
+    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).rejects.toThrow(CHOOSE_AGENT);
+    expect(t.sent).toEqual([]);
+  });
+
+  it("never writes over a review changed elsewhere since it was read: refuses, reads it again and keeps it", async () => {
+    const t = await shown();
+    await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" });
+    const elsewhere: ReviewState = {
+      ...t.state(),
+      nextId: 9,
+      comments: [{ ...t.state().comments[0]!, id: 8, body: "よそ" }],
+    };
+    t.setState(elsewhere);
+    await expect(t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "二", kind: "comment" })).rejects.toThrow(
+      CHANGED_ELSEWHERE,
+    );
+    expect(t.state()).toEqual(elsewhere);
+    await t.settle();
+    expect(t.last("snapshot")).toMatchObject({ snapshot: { comments: [{ id: 8, body: "よそ" }] } });
+    // Read again, the next change goes on it.
+    await t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "二", kind: "comment" });
+    expect(t.state().comments.map((one) => one.body)).toEqual(["よそ", "二"]);
+  });
+
+  it("refuses every request while the review cannot be read, writes nothing, and answers once it can", async () => {
+    const t = await shown({ unreadable: "storage.json cannot be read" });
+    await expect(t.ask("hello")).rejects.toThrow("storage.json cannot be read");
+    await expect(t.ask("set", { name: "onlyUnviewed", value: true })).rejects.toThrow("storage.json cannot be read");
+    await expect(t.ask("deleteComments")).rejects.toThrow("storage.json cannot be read");
+    expect(t.calls.filter((one) => one.method === "state.set")).toEqual([]);
+    t.readable();
+    const hello = (await t.ask("hello")) as unknown as Hello;
+    expect(hello.snapshot.scope).toEqual({ kind: "uncommitted" });
   });
 
   it("refuses an empty comment and lines not in the view", async () => {

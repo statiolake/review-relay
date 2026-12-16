@@ -6,7 +6,7 @@
  */
 import type { ExtensionContext, Json, PartModule } from "@devhub/api";
 import { MACHINE, UI, type Changed } from "../machine/protocol.js";
-import { LAYOUT_KEY, type Layout } from "./frame.js";
+import { AGENT_KEY, LAYOUT_KEY, type Layout } from "./frame.js";
 import type { Texts } from "./lines.js";
 import { relativeTo, type EditorAt } from "./navigate.js";
 import { ReviewPage } from "./review.js";
@@ -75,6 +75,9 @@ const part: PartModule = {
     const links = ctx.links as { readonly open?: (url: string) => Promise<void> };
     const openLink =
       typeof links.open === "function" ? (url: string) => links.open!(url) : undefined;
+    const agents = ctx.agents as {
+      readonly list?: (workspace: string) => Promise<readonly { id: string; name: string }[]>;
+    };
     ctx.pages.onOpen((page, workspace) => {
       const machine = ctx.part("machine", { workspace: workspace.id });
       const review = new ReviewPage(
@@ -83,6 +86,20 @@ const part: PartModule = {
           machine: <T extends Json | void>(method: string, ...args: Json[]) =>
             machine.call<T>(method, ...args),
           beside: () => ctx.agents.beside(workspace.id),
+          // A DevHub before `agents.list` (found by the call's presence, as
+          // `links.open`): the Agent beside is the only one offered.
+          agents: async () => {
+            if (typeof agents.list === "function") return await agents.list(workspace.id);
+            const beside = await ctx.agents.beside(workspace.id);
+            return beside === undefined ? [] : [beside];
+          },
+          chosenAgent: async () => {
+            const kept = await (await ctx.workspaces.get(workspace.id)).storage.get<string>(AGENT_KEY);
+            if (kept !== undefined && typeof kept !== "string")
+              throw new Error(`the Agent chosen for the review is kept as ${JSON.stringify(kept)}, not an id`);
+            return kept;
+          },
+          chooseAgent: async (id) => (await ctx.workspaces.get(workspace.id)).storage.set(AGENT_KEY, id),
           send: (agent, text) => ctx.agents.send(agent, text),
           theme: () => ctx.ui.theme(),
           layout: async () => {
