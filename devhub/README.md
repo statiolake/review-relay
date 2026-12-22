@@ -29,6 +29,9 @@ speaking `src/ui/frame.ts`'s messages).
   refused under the field, and the review stays as it was. 再読込 finds the
   base anew. The field is no `<form>`: DevHub's frame is sandboxed without
   `allow-forms`, so a form's `submit` event never comes in it.
+- **The keys**: from DevHub `85c18e03` the page has them as it opens or its
+  pane is chosen, and a press in it makes its pane the focused one. On a
+  DevHub before it, `<CR>` or a press puts the keys in the page.
 - **Choosing the Agent** (送り先): with two or more Agents in the Workspace
   (`agents.list`, DevHub `681f0b8c`) the page offers them in a choice; the
   person's choice is kept in the Workspace's storage (`agent`) and sends go
@@ -106,7 +109,7 @@ speaking `src/ui/frame.ts`'s messages).
 
   ```toml
   [extensions."statiolake/review-relay"]
-  version = "v0.12.0"
+  version = "v0.13.0"
   ```
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
   DevHub `681f0b8c`), and the manifest is written for DevHub's extension
