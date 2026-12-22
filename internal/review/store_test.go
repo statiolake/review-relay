@@ -173,7 +173,7 @@ func TestMoveKeepsTheThreadAsItIs(t *testing.T) {
 	root, _ := s.Add(CommentInput{Location: Location{Path: "a.go", Line: 1}, Body: "r"})
 	reply, _ := s.Reply(root.ID, CommentInput{Location: Location{Path: "a.go", Line: 1}, Body: "1"})
 	s.SetResolved(root.ID, true)
-	moved, err := s.Move(reply.ID, Location{Path: "a.go", Line: 4, EndLine: intp(6)})
+	moved, err := s.Move(reply.ID, Location{Path: "a.go", Line: 4, EndLine: intp(6)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestMoveKeepsTheThreadAsItIs(t *testing.T) {
 	if n := len(s.Snapshot().Comments); n != 2 {
 		t.Fatalf("move added comments: %d", n)
 	}
-	if _, err := s.Move(newUUID(), Location{Path: "a.go", Line: 0}); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Move(newUUID(), Location{Path: "a.go", Line: 0}, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("move of a missing thread: %v", err)
 	}
 }

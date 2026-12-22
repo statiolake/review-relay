@@ -38,7 +38,7 @@ Available commands: `+"`health`, `comments list`, `comments add`, `comments repl
 
 `+"`navigate`"+` shows a comment or a location in the viewer windows and editors that have the review open.
 
-`+"`comments list`"+` returns { "overall": string, "comments": Comment[] }. Comment fields are `+"`id`, optional `parentId`, `path`, `line`, `endLine`, `body`, `author`, `source`, `createdAt`, and `resolved`"+` (true on the root of a resolved thread, omitted otherwise). A `+"`parentId`"+` identifies the root of an ordered thread; replies are never nested.
+`+"`comments list`"+` returns { "overall": string, "comments": Comment[] }. Comment fields are `+"`id`, optional `parentId`, `path`, `line`, `endLine`, `body`, `author`, `source`, `createdAt`, `text`, `outdated`, and `resolved`"+` (true on the root of a resolved thread, omitted otherwise). `+"`text`"+` (on the root) is the lines the thread was written on. The location follows them through edits; `+"`outdated`"+` (true on the root) means they are no longer in the file, so the location is only where they last were. A `+"`parentId`"+` identifies the root of an ordered thread; replies are never nested.
 
 Both add and reply require `+"`path`, `line`, and `body`"+`. Paths are slash-separated and relative to the workspace root. Line numbers are zero-based and inclusive (editor line 1 is line 0). Optional `+"`endLine`"+` defaults to `+"`line`"+`. Author is optional; CLI writes use the agent source. Deleting a root deletes its replies; deletion responses include `+"`remainingComments`"+`.
 

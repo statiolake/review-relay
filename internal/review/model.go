@@ -37,6 +37,11 @@ const (
 // Resolved marks a thread the user is done with. It lives on the root only;
 // a new reply reopens the thread. State files written before it existed load
 // as unresolved.
+//
+// Anchor, on the root too, is what the thread's lines said. The location is
+// the one last given: where those lines are in the file now is found with it.
+// A thread without one (written when none was kept, or outside its file)
+// stays at its numbers.
 type Comment struct {
 	ID        string    `json:"id"`
 	ParentID  string    `json:"parentId,omitempty"`
@@ -48,6 +53,7 @@ type Comment struct {
 	Source    Source    `json:"source"`
 	CreatedAt time.Time `json:"createdAt"`
 	Resolved  bool      `json:"resolved,omitempty"`
+	Anchor    *Anchor   `json:"anchor,omitempty"`
 }
 
 // State is everything persisted for one workspace.
@@ -69,6 +75,11 @@ type CommentInput struct {
 	Body   string `json:"body"`
 	Author string `json:"author,omitempty"`
 	Source Source `json:"source,omitempty"`
+	// Text is the lines as the writer sees them, when those may not be the
+	// file's (a buffer not saved); without it they are read from the file.
+	Text []string `json:"text,omitempty"`
+	// Anchor is made of them by whoever has the file.
+	Anchor *Anchor `json:"-"`
 }
 
 // ValidationError reports input that breaks a rule of the model. Callers use
@@ -196,6 +207,9 @@ func (s State) Validate() error {
 		}
 		if c.Resolved {
 			return invalid("comments[%d]: only a thread's root can be resolved", i)
+		}
+		if c.Anchor != nil {
+			return invalid("comments[%d]: only a thread's root has an anchor", i)
 		}
 		if parent.Path != c.Path || parent.Line != c.Line || parent.EndLine != c.EndLine {
 			return invalid("comments[%d]: a reply must have the same location as its parent", i)

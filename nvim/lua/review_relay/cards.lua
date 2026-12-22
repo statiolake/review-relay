@@ -92,6 +92,7 @@ function M.card(ui, config, t, actions)
       gap = 8,
       ui.text(M.range_label(t), { mono = true, dim = true, size = 'sm' }),
       ui.badge(LABELS[t.status], { tone = M.tone(config, t.status) }),
+      ui.text(t.root.outdated and 'Outdated' or '', { dim = true, size = 'sm' }),
       ui.spacer(),
       ui.text(#t.comments == 1 and '1 comment' or (#t.comments .. ' comments'), { dim = true, size = 'sm' }),
     },
@@ -145,7 +146,7 @@ function M.virt_lines(config, t, indent)
   if t.status == 'resolved' then
     return { { { pad .. '✓ Resolved  ', config.colors.ok }, { M.first_line(t.root.body), 'Comment' } } }
   end
-  local lines = { { { pad .. '┌ ', 'Comment' }, { LABELS[t.status], tone } } }
+  local lines = { { { pad .. '┌ ', 'Comment' }, { LABELS[t.status], tone }, { t.root.outdated and ' · Outdated' or '', 'Comment' } } }
   for _, c in ipairs(t.comments) do
     table.insert(lines, {
       { pad .. '│ ', 'Comment' },

@@ -140,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /v1/files", s.handle(s.files))
 	mux.HandleFunc("GET /v1/view", s.handle(s.view))
+	mux.HandleFunc("POST /v1/locate", s.handle(s.locate))
+	mux.HandleFunc("GET /v1/revisions", s.handle(s.revisions))
 	mux.HandleFunc("PUT /v1/base", s.handle(s.announced(s.chooseBase)))
 	mux.HandleFunc("PUT /v1/reviewed", s.handle(s.announced(s.setReviewed)))
 	mux.HandleFunc("DELETE /v1/reviewed", s.handle(s.announced(s.clearReviewed)))
@@ -259,18 +261,24 @@ func (s *Server) listComments(r *http.Request) (int, any, error) {
 			resolved[c.ID] = c.Resolved
 		}
 	}
-	filtered := []review.Comment{}
+	filtered := []located{}
+	places := s.places()
+	at := map[string]located{} // the roots
+	for _, c := range state.Comments {
+		if c.ParentID == "" {
+			at[c.ID] = places.of(c)
+		}
+	}
 	for _, c := range state.Comments {
 		root := c.ID
 		if c.ParentID != "" {
 			root = c.ParentID
 		}
 		if (p == "" || c.Path == p) && (wantResolved == nil || resolved[root] == *wantResolved) {
-			filtered = append(filtered, c)
+			filtered = append(filtered, at[root].with(c))
 		}
 	}
-	state.Comments = filtered
-	return http.StatusOK, state, nil
+	return http.StatusOK, map[string]any{"comments": filtered, "overall": state.Overall}, nil
 }
 
 func (s *Server) addComment(r *http.Request) (int, any, error) {
@@ -278,11 +286,15 @@ func (s *Server) addComment(r *http.Request) (int, any, error) {
 	if err := readJSON(r, &input); err != nil {
 		return 0, nil, err
 	}
+	var err error
+	if input.Anchor, err = s.places().anchor(input.Location, input.Text); err != nil {
+		return 0, nil, err
+	}
 	c, err := s.store.Add(input)
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusCreated, map[string]any{"comment": c}, nil
+	return s.answer(http.StatusCreated, c)
 }
 
 func (s *Server) replyComment(r *http.Request) (int, any, error) {
@@ -290,11 +302,21 @@ func (s *Server) replyComment(r *http.Request) (int, any, error) {
 	if err := readJSON(r, &input); err != nil {
 		return 0, nil, err
 	}
-	c, err := s.store.Reply(r.PathValue("id"), input)
+	root, err := s.store.Root(r.PathValue("id"))
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusCreated, map[string]any{"comment": c}, nil
+	places := s.places()
+	if places.of(root).isAt(input.Location) {
+		input.Anchor = root.Anchor // said of the same lines, gone or not
+	} else if input.Anchor, err = places.anchor(input.Location, input.Text); err != nil {
+		return 0, nil, err
+	}
+	c, err := s.store.Reply(root.ID, input)
+	if err != nil {
+		return 0, nil, err
+	}
+	return s.answer(http.StatusCreated, c)
 }
 
 func (s *Server) updateComment(r *http.Request) (int, any, error) {
@@ -308,7 +330,7 @@ func (s *Server) updateComment(r *http.Request) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, map[string]any{"comment": c}, nil
+	return s.answer(http.StatusOK, c)
 }
 
 func (s *Server) resolveComment(r *http.Request) (int, any, error) {
@@ -325,7 +347,7 @@ func (s *Server) resolveComment(r *http.Request) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, map[string]any{"comment": root}, nil
+	return s.answer(http.StatusOK, root)
 }
 
 // moveComment puts a thread at a new location without replying: an editor
@@ -335,11 +357,22 @@ func (s *Server) moveComment(r *http.Request) (int, any, error) {
 	if err := readJSON(r, &input); err != nil {
 		return 0, nil, err
 	}
-	root, err := s.store.Move(r.PathValue("id"), input)
+	root, err := s.store.Root(r.PathValue("id"))
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, map[string]any{"comment": root}, nil
+	places := s.places()
+	anchor := root.Anchor
+	// Lines that are gone stay gone, wherever the place they had moves.
+	if anchor != nil && !places.of(root).Outdated {
+		held := *anchor
+		held.File = places.file(input.Path).id
+		anchor = &held
+	}
+	if root, err = s.store.Move(root.ID, input, anchor); err != nil {
+		return 0, nil, err
+	}
+	return s.answer(http.StatusOK, root)
 }
 
 // importComments adds comments exported from another store (the VS Code
@@ -395,11 +428,12 @@ func (s *Server) navigate(r *http.Request) (int, any, error) {
 		if input.Path != "" || input.Line != 0 || input.EndLine != nil {
 			return 0, nil, badRequest(errors.New("give either commentId or path and line, not both"))
 		}
-		c, err := s.store.Find(input.CommentID)
+		root, err := s.store.Root(input.CommentID)
 		if err != nil {
 			return 0, nil, err
 		}
-		target = navigateTarget{Path: c.Path, Line: c.Line, EndLine: c.EndLine, CommentID: c.ID}
+		at := s.places().of(root)
+		target = navigateTarget{Path: at.Path, Line: at.Line, EndLine: at.EndLine, CommentID: input.CommentID}
 	} else {
 		line, end, err := input.Normalize()
 		if err != nil {
@@ -673,6 +707,16 @@ func (s *Server) chooseBase(r *http.Request) (int, any, error) {
 		return 0, nil, badRequest(err)
 	}
 	return http.StatusOK, map[string]any{}, nil
+}
+
+// revisions are the branches, tags and commits ?q= may mean, to choose a
+// base among.
+func (s *Server) revisions(r *http.Request) (int, any, error) {
+	list, err := s.ws.Revisions(r.URL.Query().Get("q"))
+	if err != nil {
+		return 0, nil, badRequest(err)
+	}
+	return http.StatusOK, map[string]any{"revisions": list}, nil
 }
 
 func (s *Server) setOverall(r *http.Request) (int, any, error) {

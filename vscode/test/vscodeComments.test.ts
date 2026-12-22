@@ -32,7 +32,7 @@ const api = {
   }) },
   commands: { executeCommand: async (id: string, ...args: unknown[]) => { executed.push(id); executedArgs.push(args); } },
   window: { showInputBox: async () => inputs.shift(), get activeTextEditor() { return activeTextEditor; } },
-  workspace: { onDidChangeTextDocument: () => ({ dispose() {} }) },
+  workspace: { textDocuments: [], onDidChangeTextDocument: () => ({ dispose() {} }) },
   Uri: { parse: (value: string) => ({ toString: () => value }) },
   Range: class {
     start: { line: number; character: number };

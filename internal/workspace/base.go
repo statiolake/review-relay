@@ -53,6 +53,7 @@ type chosen struct {
 	tied        int       // how many more branches fit as well
 	doubt       *Sentence // why the choice, or a pull request's base, was not taken
 	asking      bool      // GitHub is being asked, and may correct this
+	guess       bool      // history alone says so, and has other candidates
 	others      []Other
 }
 
@@ -90,6 +91,9 @@ type finder struct {
 	pr    map[string]pullRequest
 	asked map[string]bool
 	told  func()
+	// detached is the base chosen while HEAD is on no branch: git has none
+	// to record it on, so it holds until HEAD is on one.
+	detached string
 }
 
 // prTTL is how long GitHub's answer holds before it is asked again.
@@ -300,7 +304,8 @@ func (b *branches) copies() []string {
 }
 
 // ChooseBase keeps name (a branch, or any revision) as the current branch's
-// base; "" has it found again.
+// base; "" has it found again. On a detached HEAD it is kept here, while
+// HEAD is on no branch.
 func (w *Workspace) ChooseBase(name string) error {
 	if !w.Git {
 		return w.notGit()
@@ -310,7 +315,15 @@ func (w *Workspace) ChooseBase(name string) error {
 		return err
 	}
 	if b.current == "" {
-		return sentence("detached", "HEAD is on no branch, so there is none to keep a base for; switch to a branch, or name what to compare with (--merge-base BASE)")
+		if name != "" {
+			if name, _, err = w.named(b, name); err != nil {
+				return err
+			}
+		}
+		w.bases.mu.Lock()
+		defer w.bases.mu.Unlock()
+		w.bases.detached = name
+		return nil
 	}
 	key := "branch." + shortName(b.current) + "." + choiceKey
 	if name == "" {
@@ -339,8 +352,14 @@ func (w *Workspace) baseBranch() (chosen, error) {
 	pr, asking := w.pullRequestOf(b)
 	doubt := pr.doubt
 
+	name := b.configured(choiceKey)
+	if b.current != "" {
+		w.bases.detached = ""
+	} else {
+		name = w.bases.detached
+	}
 	var found chosen
-	if name := b.configured(choiceKey); name != "" {
+	if name != "" {
 		full, ref, err := w.named(b, name)
 		if err == nil {
 			found = chosen{name: full, ref: ref, by: ByChoice}
@@ -397,12 +416,15 @@ type history struct {
 	// past are the branches a commit was once the tip of: a remote's, as
 	// fetched and pushed, and one that is only here.
 	past map[string][]string
+	// settled is that the reflog says where this branch was made. In a clone
+	// of it, or with HEAD on none, it does not.
+	settled bool
 
 	left   map[string]departed
 	counts map[string][2]int
 	cut    *chosen
 	cutErr error
-	near   []branch // those cutFrom chose among
+	near   []branch // those cutFrom chose among; for a guess every candidate, the nearest first
 }
 
 // historyOf is b's history, the one held when nothing changed.
@@ -472,6 +494,9 @@ func (h *history) readRecords() {
 			}
 		}
 	}
+	h.settled = madeAt != "" && !slices.ContainsFunc(names, func(name string) bool {
+		return created == name || strings.HasSuffix(created, "/"+name) // git switch x, of origin/x
+	})
 	for _, name := range append(said, created) {
 		for _, one := range b.called(name) {
 			if one.ref == b.current || slices.Contains(copies, one.ref) {
@@ -612,12 +637,21 @@ func (h *history) findCut() (chosen, error) {
 	}
 	var near []branch
 	past := false
+	// candidates are those on this branch's line, and how far back.
+	type candidate struct {
+		branch
+		at int
+	}
+	var candidates []candidate
 	if start < len(line) {
 		lines, err := w.meets(line, fork, others)
 		if err != nil {
 			return chosen{}, err
 		}
 		for i, one := range others {
+			if j := lines[i]; j == 0 || j >= start && j > 0 {
+				candidates = append(candidates, candidate{one, j})
+			}
 			// One that has HEAD was cut from it later, or is it under another name.
 			if j := lines[i]; j >= max(start, 1) && j <= at {
 				if j < at {
@@ -661,6 +695,17 @@ func (h *history) findCut() (chosen, error) {
 		}
 	}
 	found := chosen{name: w.nameOf(best.ref), ref: best.ref, by: ByNearest, tied: len(names) - 1}
+	if !h.settled && len(candidates) > 0 && !slices.Contains(h.recorded, best.ref) {
+		found.guess = true
+		slices.SortStableFunc(candidates, func(x, y candidate) int { return cmp.Compare(x.at, y.at) })
+		h.near = nil
+		for _, one := range candidates[:min(len(candidates), 2*othersKept)] {
+			h.near = append(h.near, one.branch)
+		}
+		if err := h.count(h.near); err != nil {
+			return chosen{}, err
+		}
+	}
 	found.from, err = h.departure(found.ref, found.name)
 	return found, err
 }
@@ -767,16 +812,18 @@ func (h *history) count(some []branch) error {
 
 // others are the other bases to offer beside found: the automatic one when
 // the person chose, the pull request's, the one this was cut from, the
-// recorded ones, the default branch, and the next nearest.
+// recorded ones, the default branch, and the next nearest (for a guess,
+// before the default branch, which keeps its place).
 func (h *history) others(found, automatic, requested, cut chosen) ([]Other, error) {
 	type offer struct {
 		one branch
 		by  string
 	}
 	var offers []offer
+	room := othersKept
 	add := func(ref, by string) {
 		one, ok := h.b.find(ref)
-		if !ok || len(offers) == othersKept || ref == found.ref {
+		if !ok || len(offers) >= room || ref == found.ref {
 			return
 		}
 		if slices.ContainsFunc(offers, func(o offer) bool { return o.one.short() == one.short() }) {
@@ -794,17 +841,25 @@ func (h *history) others(found, automatic, requested, cut chosen) ([]Other, erro
 	for _, ref := range h.recorded {
 		add(ref, ByNearest)
 	}
+	near := slices.Clone(h.near)
+	slices.SortFunc(near, h.compare)
+	addNear := func() {
+		for _, one := range near {
+			add(one.ref, ByNearest)
+		}
+	}
+	if cut.guess {
+		room--
+		addNear()
+		room++
+	}
 	if h.b.def != h.b.current {
 		add(h.b.def, ByDefault)
 	}
 	for _, ref := range h.merged {
 		add(ref, ByNearest)
 	}
-	near := slices.Clone(h.near)
-	slices.SortFunc(near, h.compare)
-	for _, one := range near {
-		add(one.ref, ByNearest)
-	}
+	addNear()
 	some := make([]branch, len(offers))
 	for i, o := range offers {
 		some[i] = o.one

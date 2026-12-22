@@ -202,7 +202,7 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 		view("gone", "OPEN", "acme/app"):                           "git fetch origin gone",
 		view("release", "OPEN", "else/app"):                        "no remote of this clone",
 		`echo 'error connecting to api.github.com' >&2; exit 1`:    "error connecting",
-		`echo 'not json'`:                                          "not JSON",
+		`echo 'not json'`: "not JSON",
 	} {
 		gh(t, script)
 		if b := baseOf(t, dir); b.Name != "origin/feature" || b.By != ByNearest || (doubt == "") != (b.Doubt == nil) || b.Doubt != nil && !strings.Contains(b.Doubt.Text, doubt) {
@@ -377,5 +377,94 @@ echo '{"number":7,"baseRefName":"release","state":"OPEN","url":"https://github.c
 	<-told
 	if b := base(); b.Name != "origin/release" || b.By != ByPullRequest || b.Asking {
 		t.Fatalf("after: %+v", b)
+	}
+}
+
+// Nothing says where the branch was made: what history alone tells is a
+// guess when it has other candidates.
+func TestAGuessSaysSo(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		make   [][]string
+		want   string // the base
+		guess  bool
+		others []string
+	}{
+		{"a clone's, with nothing else on its line", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"reflog", "expire", "--expire=all", "--all"}}, "origin/develop", false, nil},
+		{"a backup reads as its parent", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"branch", "oldest"}, {"commit", "x2"}, {"branch", "newer"}, {"commit", "x3"},
+			{"reflog", "expire", "--expire=all", "--all"}}, "newer", true, []string{"oldest", "origin/develop"}},
+		{"one that has all of it: cut from it later, or its parent", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"switch", "-qc", "child"}, {"commit", "child1"}, {"switch", "-q", "x"},
+			{"reflog", "expire", "--expire=all", "--all"}}, "origin/develop", true, []string{"child"}},
+		{"recorded in the configuration", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"branch", "parent"}, {"commit", "x2"}, {"config", "branch.x.gh-merge-base", "parent"},
+			{"reflog", "expire", "--expire=all", "--all"}}, "parent", false, []string{"origin/develop"}},
+		{"its reflog says", [][]string{
+			{"switch", "-q", "feature"}, {"switch", "-qc", "x"}, {"commit", "x1"}, {"branch", "x-backup"}, {"commit", "x2"}}, "feature", false, []string{"origin/develop"}},
+		{"fetched, and switched to", [][]string{
+			{"switch", "-qc", "y", "--no-track", "origin/develop"}, {"commit", "y1"}, {"push", "-q", "origin", "y"}, {"commit", "y2"}, {"push", "-q", "origin", "y:x"},
+			{"switch", "-q", "develop"}, {"branch", "-qD", "y"}, {"switch", "-q", "x"}}, "origin/y", true, []string{"origin/develop"}},
+		{"on no branch", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"commit", "x2"}, {"switch", "-q", "--detach"}}, "origin/develop", true, []string{"x"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := baseRepo(t)
+			for _, args := range c.make {
+				if args[0] == "commit" {
+					commit(t, dir, args[1])
+				} else {
+					git(t, dir, args...)
+				}
+			}
+			b := baseOf(t, dir)
+			var others []string
+			for _, one := range b.Others {
+				others = append(others, one.Name)
+			}
+			if b.Name != c.want || b.Guess != c.guess || !slices.Equal(others, c.others) {
+				t.Errorf("%s, guess %v, others %q; want %s, %v, %q", b.Name, b.Guess, others, c.want, c.guess, c.others)
+			}
+			if c.guess != strings.Contains(b.How(), "it may be "+strings.Join(c.others, " or ")) {
+				t.Errorf("how: %s", b.How())
+			}
+		})
+	}
+}
+
+func TestRevisionsToChooseAmong(t *testing.T) {
+	dir := baseRepo(t)
+	git(t, dir, "tag", "-a", "v1", "-m", "a release", "origin/feature")
+	w, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(q string) (list []string) {
+		t.Helper()
+		found, err := w.Revisions(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, one := range found {
+			if len(one.Commit) < 40 || one.Subject == "" {
+				t.Errorf("%+v", one)
+			}
+			list = append(list, one.Kind+" "+one.Name)
+		}
+		slices.Sort(list)
+		return list
+	}
+	for q, want := range map[string][]string{
+		"":        {"branch develop", "remote origin/develop", "remote origin/feature", "remote origin/release", "tag v1"},
+		"FEAT":    {"remote origin/feature"},
+		"develop": {"branch develop", "remote origin/develop"},
+		"HEAD~1":  {"commit HEAD~1"},
+		"--all":   nil,
+		"nowhere": nil,
+	} {
+		if got := names(q); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", q, got, want)
+		}
 	}
 }

@@ -730,6 +730,12 @@ local function compose_for(t, title, key, text, on_submit)
   }
 end
 
+-- The lines as the buffer has them, saved or not; nil when it has not got them all.
+local function lines_of(buf, first, last)
+  local lines = vim.api.nvim_buf_get_lines(buf, first, last + 1, false)
+  return #lines == last - first + 1 and lines or nil
+end
+
 --- Comment on the lines first..last (1-based; default the cursor line) of
 --- the current buffer: a new thread there.
 function M.comment(first, last)
@@ -750,7 +756,7 @@ function M.comment(first, last)
       title = 'Comment · ' .. vim.fn.fnamemodify(path, ':t') .. ' ' .. label,
       key = ('new:%s:%d'):format(path, first),
       on_submit = function(body)
-        call('POST', '/v1/comments', { path = path, line = first - 1, endLine = last - 1, body = body, author = author(), source = 'human' }, function()
+        call('POST', '/v1/comments', { path = path, line = first - 1, endLine = last - 1, text = lines_of(buf, first - 1, last - 1), body = body, author = author(), source = 'human' }, function()
           M.refresh()
         end)
       end,
@@ -769,7 +775,7 @@ function M.reply(t)
   compose_for(t, 'Reply · ' .. cards.loc(t), 'reply:' .. t.id, nil, function(body)
     local buf, first, last = where(t)
     local path = buf and M.path_of(buf) or t.path
-    call('POST', '/v1/comments/' .. t.id .. '/replies', { path = path, line = first, endLine = last, body = body, author = author(), source = 'human' }, function()
+    call('POST', '/v1/comments/' .. t.id .. '/replies', { path = path, line = first, endLine = last, text = buf and lines_of(buf, first, last) or nil, body = body, author = author(), source = 'human' }, function()
       M.refresh()
     end)
   end)

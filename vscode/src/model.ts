@@ -20,12 +20,16 @@ export interface ReviewComment {
   createdAt: string;
   /** Only on a thread's root, and only as true. A new reply reopens it. */
   resolved?: boolean;
+  /** Only on a thread's root, and only as true: the lines it was written on are gone. */
+  outdated?: boolean;
 }
 
 export interface CreateCommentInput {
   uri: string;
   line: number;
   endLine?: number;
+  /** The lines as the document has them, saved or not. */
+  text?: string[];
   body: string;
   author?: string;
   source?: CommentSource;
@@ -52,6 +56,7 @@ export interface RelayComment {
   source: CommentSource;
   createdAt: string;
   resolved?: boolean;
+  outdated?: boolean;
 }
 
 /** Whether the thread rooted at (or containing) this comment is resolved. */

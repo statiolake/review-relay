@@ -73,6 +73,15 @@ func (s *Store) Find(id string) (Comment, error) {
 	return s.state.Comments[i], nil
 }
 
+// Root returns the root of the thread containing id.
+func (s *Store) Root(id string) (Comment, error) {
+	c, err := s.Find(id)
+	if err == nil && c.ParentID != "" {
+		return s.Find(c.ParentID)
+	}
+	return c, err
+}
+
 // Subscribe registers fn to run after every change.
 func (s *Store) Subscribe(fn func()) {
 	s.mu.Lock()
@@ -86,6 +95,7 @@ func (s *Store) Add(input CommentInput) (Comment, error) {
 	if err != nil {
 		return Comment{}, err
 	}
+	c.Anchor = input.Anchor
 	return c, s.mutate(func(state *State) error {
 		state.Comments = append(state.Comments, c)
 		return nil
@@ -93,7 +103,8 @@ func (s *Store) Add(input CommentInput) (Comment, error) {
 }
 
 // Reply appends to the thread containing id, moves the whole thread to the
-// reply's location, and reopens the thread if it was resolved.
+// reply's location, with the input's anchor, and reopens the thread if it was
+// resolved.
 func (s *Store) Reply(id string, input CommentInput) (Comment, error) {
 	if err := ValidateID(id); err != nil {
 		return Comment{}, err
@@ -116,7 +127,7 @@ func (s *Store) Reply(id string, input CommentInput) (Comment, error) {
 			if x := &state.Comments[j]; x.ID == root || x.ParentID == root {
 				x.Path, x.Line, x.EndLine = c.Path, c.Line, c.EndLine
 				if x.ID == root {
-					x.Resolved = false
+					x.Resolved, x.Anchor = false, input.Anchor
 				}
 			}
 		}
@@ -125,10 +136,10 @@ func (s *Store) Reply(id string, input CommentInput) (Comment, error) {
 	})
 }
 
-// Move puts the thread containing id at loc, as an editor does when the
+// Move puts the thread containing id at loc with anchor, as an editor does when the
 // lines above it change: unlike Reply it adds nothing and reopens nothing.
 // It returns the thread's root.
-func (s *Store) Move(id string, loc Location) (Comment, error) {
+func (s *Store) Move(id string, loc Location, anchor *Anchor) (Comment, error) {
 	if err := ValidateID(id); err != nil {
 		return Comment{}, err
 	}
@@ -150,6 +161,7 @@ func (s *Store) Move(id string, loc Location) (Comment, error) {
 			if x := &state.Comments[j]; x.ID == rootID || x.ParentID == rootID {
 				x.Path, x.Line, x.EndLine = loc.Path, line, end
 				if x.ID == rootID {
+					x.Anchor = anchor
 					root = *x
 				}
 			}

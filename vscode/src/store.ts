@@ -90,6 +90,7 @@ export class CommentStore {
       path: relativePath(folder.backend.folderUri, input.uri)!,
       line: input.line,
       ...(input.endLine === undefined ? {} : { endLine: input.endLine }),
+      ...(input.text ? { text: input.text } : {}),
       body: input.body,
       ...(input.author ? { author: input.author } : {}),
       source: input.source ?? "agent"
@@ -108,6 +109,7 @@ export class CommentStore {
       "POST", `/v1/comments/${encodeURIComponent(commentId)}/replies`, {
         path, line: input.line,
         ...(input.endLine === undefined ? {} : { endLine: input.endLine }),
+        ...(input.text ? { text: input.text } : {}),
         body: input.body,
         ...(input.author ? { author: input.author } : {}),
         source: input.source ?? "agent"
@@ -276,7 +278,7 @@ export class CommentStore {
 function sameComment(left: ReviewComment, right: ReviewComment, withRange = true): boolean {
   return left.id === right.id && left.parentId === right.parentId && left.uri === right.uri
     && left.body === right.body && left.author === right.author && left.source === right.source
-    && left.createdAt === right.createdAt && left.resolved === right.resolved
+    && left.createdAt === right.createdAt && left.resolved === right.resolved && left.outdated === right.outdated
     && (!withRange || sameRange(left.range, right.range));
 }
 
@@ -290,7 +292,8 @@ export function toReviewComment(folderUri: string, comment: RelayComment): Revie
     author: comment.author,
     source: comment.source,
     createdAt: comment.createdAt,
-    ...(comment.resolved ? { resolved: true } : {})
+    ...(comment.resolved ? { resolved: true } : {}),
+    ...(comment.outdated ? { outdated: true } : {})
   };
 }
 

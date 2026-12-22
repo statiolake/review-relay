@@ -199,6 +199,8 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
 .thread.collapsed .thread-head:hover { color: var(--fg-2); }
 .thread.resolved:not(.collapsed) .thread-head { cursor: pointer; }
 .thread-head .preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outdated-label { color: var(--fg-2); font-weight: 600; margin-left: 6px; }
+.outdated-text { margin: 0; padding: 4px 12px; color: var(--fg-2); font-family: var(--mono); max-height: 8em; overflow: auto; }
 .resolved-label { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-2); font-weight: 600; }
 .thread-head .resolve { height: 22px; padding: 0 6px; font-size: 12px; gap: 4px; margin-left: auto; }
 .comment { padding: 8px 12px; }

@@ -220,6 +220,10 @@ type Base struct {
 	// Asking is that GitHub is being asked for the pull request, whose base
 	// may correct this one.
 	Asking bool `json:"asking,omitempty"`
+	// Guess is that no record says where the branch was made (a clone of it,
+	// a detached HEAD, a reflog expired): history alone does, and it has
+	// other candidates, which are the first of Others.
+	Guess bool `json:"guess,omitempty"`
 	// Others are other bases to compare with (--branch's).
 	Others []Other `json:"others,omitempty"`
 }
@@ -243,6 +247,16 @@ func (b Base) How() string {
 	if b.Rewritten {
 		how += ", rewritten since"
 	}
+	if b.Guess {
+		how += ", as history alone tells: this clone has no record of where it was made"
+		var names []string
+		for _, one := range b.Others {
+			names = append(names, one.Name)
+		}
+		if len(names) > 0 {
+			how += "; it may be " + strings.Join(names, " or ")
+		}
+	}
 	if b.Doubt != nil {
 		how += "; it may be another: " + b.Doubt.Text
 	}
@@ -259,7 +273,7 @@ func (w *Workspace) Base() (*Base, error) {
 	if f := w.found; f != nil {
 		return &Base{
 			Name: f.name, Commit: f.from.commit, By: f.by, PullRequest: f.pullRequest, Tied: f.tied,
-			Rewritten: f.from.rewritten, Doubt: f.doubt, Asking: f.asking, Others: f.others,
+			Rewritten: f.from.rewritten, Doubt: f.doubt, Asking: f.asking, Guess: f.guess, Others: f.others,
 		}, nil
 	}
 	var revisions []string
@@ -860,14 +874,14 @@ const (
 	binaryNotice    = "Binary file."
 	largeNotice     = "File is too large to display."
 	largeDiffNotice = "Diff is too large to display."
-	missingNotice   = "File does not exist in the work tree."
+	MissingNotice   = "File does not exist in the work tree."
 	unmergedNotice  = "Unmerged file; resolve the conflict to see its diff."
 	conflictNotice  = "Conflicted: the merge left both sides in it, between its markers."
 )
 
 var noticeCodes = map[string]string{
 	binaryNotice: "binary", largeNotice: "large", largeDiffNotice: "largeDiff",
-	missingNotice: "missing", unmergedNotice: "unmerged", conflictNotice: "conflict",
+	MissingNotice: "missing", unmergedNotice: "unmerged", conflictNotice: "conflict",
 }
 
 // ReadLines returns the lines of a work tree file. When the file cannot be
@@ -881,7 +895,7 @@ func (w *Workspace) ReadLines(p string) (lines []string, notice string, err erro
 	defer root.Close()
 	f, err := root.Open(filepath.FromSlash(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, missingNotice, nil
+		return nil, MissingNotice, nil
 	}
 	if err != nil {
 		return nil, "", err

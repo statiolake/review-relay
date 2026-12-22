@@ -68,6 +68,7 @@ export class VsCodeComments implements vscode.Disposable {
         uri: thread.uri.toString(),
         line: thread.range.start.line,
         endLine: thread.range.end.line,
+        text: linesOf(thread),
         body: text,
         author: "Human",
         source: "human"
@@ -75,7 +76,7 @@ export class VsCodeComments implements vscode.Disposable {
     } else {
       await this.store.add({
         uri: thread.uri.toString(), line: thread.range.start.line, endLine: thread.range.end.line,
-        body: text, author: "Human", source: "human"
+        text: linesOf(thread), body: text, author: "Human", source: "human"
       });
       thread.dispose();
     }
@@ -198,6 +199,7 @@ export class VsCodeComments implements vscode.Disposable {
       uri: thread.uri.toString(),
       line: thread.range.start.line,
       endLine: thread.range.end.line,
+      text: linesOf(thread),
       body,
       author: "Human",
       source: "human"
@@ -340,6 +342,14 @@ interface SelectionLike {
   readonly end: { readonly line: number; readonly character: number };
 }
 
+/** The thread's lines as its document has them; undefined when it is not open. */
+function linesOf(thread: vscode.CommentThread): string[] | undefined {
+  const document = vscode.workspace.textDocuments.find(candidate => candidate.uri.toString() === thread.uri.toString());
+  const range = thread.range;
+  if (!document || !range || range.end.line >= document.lineCount) return undefined;
+  return Array.from({ length: range.end.line - range.start.line + 1 }, (_, index) => document.lineAt(range.start.line + index).text);
+}
+
 function toReviewRange(range: vscode.Range): ReviewComment["range"] {
   return {
     start: { line: range.start.line, character: range.start.character },
@@ -355,9 +365,10 @@ function applyStatus(thread: vscode.CommentThread, comments: readonly ReviewComm
   const resolved = comments[0]?.resolved === true;
   const state = resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
   const contextValue = resolved ? "resolved" : "unresolved";
-  const label = resolved
+  const status = resolved
     ? "Resolved"
     : comments.at(-1)?.source === "agent" ? "Last response: AI" : "Waiting for AI";
+  const label = comments[0]?.outdated ? `${status} · Outdated` : status;
   if (thread.state !== state) thread.state = state;
   if (thread.contextValue !== contextValue) thread.contextValue = contextValue;
   if (thread.label !== label) thread.label = label;

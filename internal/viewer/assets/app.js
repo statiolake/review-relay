@@ -177,6 +177,9 @@ async function refreshFiles() {
 
 async function refreshComments() {
   const data = await api('GET', '/v1/comments');
+  const key = JSON.stringify(data);
+  if (key === state.commentsKey) return;
+  state.commentsKey = key;
   state.comments = data.comments;
   state.overall = data.overall;
   if (document.activeElement !== $('#overall')) {
@@ -198,8 +201,9 @@ async function refreshView() {
   renderHeader();
 }
 
+// The comments too: an edit moves the lines they are on.
 function pollLoop() {
-  Promise.all([refreshFiles(), refreshView()])
+  Promise.all([refreshFiles(), refreshView(), refreshComments()])
     .finally(() => setTimeout(pollLoop, POLL_MS));
 }
 
@@ -685,6 +689,7 @@ function renderThreads() {
     el('div', {},
       el('div', { class: 'title' },
         el('span', { class: 'lines' }, lineLabel(root.line, root.endLine)),
+        root.outdated && el('span', { class: 'outdated-label' }, 'Outdated'),
         el('span', { class: 'preview' }, root.body.split('\n')[0])),
       el('div', { class: 'sub' },
         `${root.author}${replies ? ` + ${replies} ${replies === 1 ? 'reply' : 'replies'}` : ''}`)),
@@ -1040,7 +1045,9 @@ function renderThread(root) {
       title: root.resolved ? 'Collapse (zc)' : undefined,
     },
     root.resolved && el('span', { class: 'resolved-label' }, icon('check', 14), 'Resolved'),
-    lineLabel(root.line, root.endLine)),
+    lineLabel(root.line, root.endLine),
+    root.outdated && el('span', { class: 'outdated-label', title: 'The lines this was written on are gone' }, 'Outdated')),
+    root.outdated && el('pre', { class: 'outdated-text', title: 'The lines this was written on' }, root.text.join('\n')),
     thread.map(comment => el('div', {
       class: `comment ${comment.source}${picked(comment.id) ? ' picked' : ''}`,
       'data-comment': comment.id,
@@ -1447,7 +1454,9 @@ async function submitComposer() {
   const body = composerText.value;
   if (!body.trim()) return;
   if (composer.kind === 'new') {
-    await api('POST', '/v1/comments', { path: state.view.path, line: composer.line, endLine: composer.endLine, body, source: 'human' });
+    // The lines as they are drawn: the file may have changed since.
+    const text = state.view.lines.filter(l => l.n && l.n - 1 >= composer.line && l.n - 1 <= composer.endLine).map(l => l.t);
+    await api('POST', '/v1/comments', { path: state.view.path, line: composer.line, endLine: composer.endLine, text, body, source: 'human' });
   } else if (composer.kind === 'reply') {
     const root = state.comments.find(c => c.id === composer.rootId);
     await api('POST', `/v1/comments/${root.id}/replies`, { path: root.path, line: root.line, endLine: root.endLine, body, source: 'human' });
@@ -1461,6 +1470,7 @@ async function submitComposer() {
   state.selection = null;
   state.visual = null;
   await refreshComments();
+  renderView();
 }
 
 function captureComposerFocus() {
