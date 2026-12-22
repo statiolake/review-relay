@@ -107,9 +107,15 @@ dh-splitter {
   min-width: 100%;
 }
 
+/* What is seen of the track, which stays there as it is scrolled: the rows are
+   moved under it as they are drawn. The screen scrolls ahead of the page's
+   frames, and would else show where no row is drawn yet. */
 .rows {
-  position: absolute;
-  inset: 0;
+  position: sticky;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
 }
 
 .rows > * {
@@ -362,13 +368,10 @@ dh-splitter {
   transition: opacity var(--dh-motion-fast) var(--dh-ease-standard) var(--dh-wait-after);
 }
 
-/* As wide as is seen, and there wherever the lines are scrolled to: they are
-   moved under it (`--x`), so the numbers stay. */
+/* As wide as is seen: across too the lines are moved under it (`--x`), and the
+   numbers stay. */
 #code-body {
-  position: sticky;
-  inset-inline-start: 0;
   width: 100cqi;
-  height: 100%;
 }
 
 .line {

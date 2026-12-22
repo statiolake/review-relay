@@ -91,7 +91,9 @@ export function measureFace(changed: () => void): void {
   const probe = byId("probe");
   const take = (): boolean => {
     const box = probe.getBoundingClientRect();
-    const line = Math.ceil(box.height);
+    // The Editor's row: DevHub's line height on a whole pixel. It comes here
+    // as a rounded ratio, which may bring a half just under itself.
+    const line = Math.round(box.height + 0.05);
     const column = box.width / 100;
     if (box.width === 0 || (line === face.line && column === face.column)) return false;
     face.line = line;

@@ -21,7 +21,7 @@ export interface Top {
 }
 
 export interface RowsOptions<R extends Row> {
-  /** What scrolls, the rows' box in it, and the box their whole height is given to. */
+  /** What scrolls, the rows' box, which stays in sight in it, and the box their whole height is given to. */
   readonly scroller: HTMLElement;
   readonly body: HTMLElement;
   readonly track: HTMLElement;
@@ -32,7 +32,7 @@ export interface RowsOptions<R extends Row> {
   moved?(): void;
 }
 
-/** How far beyond what is seen rows are drawn, so that a scroll finds them there. */
+/** How far beyond what is seen rows are drawn, so that a small scroll makes none. */
 const BEYOND = 480;
 /** A row not measured yet. */
 const GUESS = 120;
@@ -198,6 +198,7 @@ export class Rows<R extends Row> {
     for (let again = true; again;) {
       again = false;
       const seen = scroller.scrollTop;
+      body.style.transform = `translateY(${String(-seen)}px)`;
       const from = this.at(seen - BEYOND);
       const to = this.at(seen + height + BEYOND);
       const holding = this.keyOf(document.activeElement ?? body);
