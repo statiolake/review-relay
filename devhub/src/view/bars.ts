@@ -2,7 +2,7 @@
 import { baseSaid, operationSaid } from "../page/base.js";
 import { oneSided } from "../page/diff.js";
 import { canSplit, matchesFound } from "./code.js";
-import { sendButton } from "./comments.js";
+import { filters, sendButton } from "./comments.js";
 import { hintSaid } from "./cursor.js";
 import { busyWords, byId, draw, drawnAs, el, icon, pathOf } from "./dom.js";
 import { STATUS } from "./files.js";
@@ -251,6 +251,10 @@ function drawMenus(): void {
     item("clearMarks"),
     line(),
     item("help"));
+
+  menu("comments-filter",
+    intro("一覧に出すコメント"),
+    ...filters().map(({ filter, name, count }) => check("filter", state.filter === filter, count > 0 ? `${name} ${String(count)}` : name, { arg: filter, radio: true })));
 
   const any = shown.comments.length + shown.elements.length > 0;
   menu("comments-more",

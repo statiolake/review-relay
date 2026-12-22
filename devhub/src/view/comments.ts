@@ -35,20 +35,26 @@ export function sendButton(size?: "small"): HTMLElement {
   }, busyWords(count > 0 ? `送信 (${String(count)})` : "送信"));
 }
 
-const FILTERS = [["all", "すべて"], ["pending", "保留中"], ["sent", "送信済み"]] as const;
+/** What the comments may be listed by, with how many each lists. */
+export function filters(): readonly { readonly filter: typeof state.filter; readonly name: string; readonly count: number }[] {
+  const all = [...review.shown.comments, ...review.shown.elements];
+  const sent = all.filter((one) => one.state === "sent").length;
+  return [
+    { filter: "all", name: "すべて", count: all.length },
+    { filter: "pending", name: "保留中", count: all.length - sent },
+    { filter: "sent", name: "送信済み", count: sent },
+  ];
+}
 
 export function drawComments(): void {
   const { shown } = review;
   const { snapshot, comments, elements } = shown;
   const all = [...comments, ...elements];
-  const sent = all.filter((one) => one.state === "sent").length;
-  const counts = { all: all.length, pending: all.length - sent, sent };
+  const listing = filters().find((one) => one.filter === state.filter)!;
 
-  draw(byId("comments-bar"), JSON.stringify([state.filter, counts]), () => [
-    el("div", { class: "dh-segmented", role: "radiogroup", "aria-label": "見るコメント" },
-      ...FILTERS.map(([filter, name]) =>
-        el("button", { class: "dh-button", "data-size": "small", role: "radio", "aria-checked": String(state.filter === filter), "data-do": "filter", "data-arg": filter },
-          name, counts[filter] > 0 && el("span", { class: "dh-count" }, ` ${String(counts[filter])}`)))),
+  draw(byId("comments-bar"), JSON.stringify([listing]), () => [
+    el("button", { class: "dh-button", "data-kind": "quiet", popovertarget: "comments-filter", title: "一覧に出すコメントを選ぶ" },
+      el("span", {}, listing.count > 0 ? `${listing.name} ` : listing.name, listing.count > 0 && el("span", { class: "dh-count" }, String(listing.count))), icon("chevron-down")),
     el("span", { class: "space" }),
     el("button", { class: "dh-icon-button", "data-do": "pickElement", title: "DevHub のブラウザの要素にコメント", "aria-label": "要素にコメント" }, icon("inspect")),
     el("button", { class: "dh-icon-button", popovertarget: "comments-more", title: "コメントのその他の操作", "aria-label": "コメントのその他の操作" }, icon("ellipsis")),
@@ -61,7 +67,7 @@ export function drawComments(): void {
   const others = elements.filter(inFilter);
   const summary = state.filter === "sent" ? "" : state.summary.trim();
   const edited = all.filter((one) => review.drafts.text({ kind: "edit", id: one.id }) !== "").map((one) => one.id);
-  draw(byId("threads"), JSON.stringify([listed, others, drafts, summary, element && composerSig(element), edited, state.path, counts.all, state.filter]), () => {
+  draw(byId("threads"), JSON.stringify([listed, others, drafts, summary, element && composerSig(element), edited, state.path, all.length, state.filter]), () => {
     const rows: (HTMLElement | false)[] = [];
     const head = (words: string | HTMLElement): void => {
       rows.push(el("div", { class: "group dh-caption" }, words));
@@ -90,7 +96,7 @@ export function drawComments(): void {
       rows.push(commentRow(one, `${linesSaid(one)}${one.outdated === true ? " · 行が変わりました" : ""}`, edited, one.path));
     }
     if (rows.length === 0) {
-      rows.push(counts.all > 0
+      rows.push(all.length > 0
         ? el("dh-empty", { heading: state.filter === "sent" ? "送信済みのコメントはありません" : "保留中のコメントはありません" })
         : el("dh-empty", { heading: "コメントはまだありません", message: `行番号を押すか、行で ${keysOf("comment")} を押すと書けます。` }));
     }

@@ -116,7 +116,7 @@ export const state: State = {
   column: true,
   list: true,
   filesWidth: 240,
-  commentsWidth: 300,
+  commentsWidth: 240,
 };
 
 let drawPage: () => void = () => undefined;

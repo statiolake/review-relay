@@ -204,6 +204,11 @@ function onKey(event: KeyboardEvent): void {
   if (asked !== "taken") perform(asked.id, "", asked.count);
 }
 
+/** The Workspace's Agents come and go while the person is elsewhere, and nothing says so: asked as they come back. */
+function seekAgents(): void {
+  if (state.ready) review.agents().catch(said);
+}
+
 function listenToPerson(): void {
   document.addEventListener("click", onClick);
   document.addEventListener("keydown", onKey);
@@ -226,9 +231,9 @@ function listenToPerson(): void {
   });
   addEventListener("focus", () => {
     if (document.activeElement === document.body && keyed?.isConnected === true) keyed.focus({ preventScroll: true });
-    // The Workspace's Agents come and go while the person is elsewhere.
-    if (state.ready) review.agents().catch(said);
+    seekAgents();
   });
+  document.documentElement.addEventListener("pointerenter", seekAgents);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden || !state.ready) return;
     review.drafts.flush();

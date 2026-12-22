@@ -344,6 +344,22 @@ describe("sending", () => {
   });
 });
 
+describe("the comments", () => {
+  it("leave the most of the page to the code, and are listed by what is chosen", async () => {
+    const page = await open(1176, { comments: [comment(1, { body: "これから" }), comment(2, { body: "もう", state: "sent", sentAt: 1 })] });
+    const wide = async (id: string): Promise<number> => (await page.locator(id).boundingBox())!.width;
+    expect(await wide("#comments")).toBe(240);
+    expect(await wide("#file")).toBeGreaterThan(680);
+    const list = page.locator("#threads");
+    expect(await list.textContent()).toContain("もう");
+    await page.locator("[popovertarget=comments-filter]").click();
+    await page.locator("#comments-filter").getByText("保留中").click();
+    await expect.poll(() => list.textContent()).not.toContain("もう");
+    expect(await page.locator("#comments-bar").textContent()).toContain("保留中 1");
+    await done(page);
+  });
+});
+
 describe("the keys", () => {
   it("are back in the words being written when the page has them again", async () => {
     const page = await open(1400);
