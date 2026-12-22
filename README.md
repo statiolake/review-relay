@@ -56,7 +56,13 @@ Arguments are passed to `git diff` unchanged. When the diff's new side is the wo
 | `--wait` | Return only once the review's window has closed (macOS; see below) |
 | `--no-window` | Do not open a window; print the URL to open in a browser (every platform; no app involved) |
 
-`review-relay --branch` reviews everything the branch changes, uncommitted work included: `git diff --merge-base` with the default branch of `upstream` or `origin`, else a local `main` or `master`.
+`review-relay --branch` reviews everything the branch changes, uncommitted work included: `git diff --merge-base` with the branch's base, which it names when it starts. The base is:
+
+- that of the branch's open pull request, when `gh` knows one;
+- else the nearest branch: going back from `HEAD` along first parents, the first commit that another branch has is where this one was cut, and the branch that has it is the base — a stacked branch's parent, a release branch, the default branch. The branch's own pushed copies and the branches cut from it later are not counted. When several fit (every branch cut from the same parent later has that commit too, and the diff is the same with any of them), the default branch goes first, then the one the branch's configuration or reflog says it was made from;
+- on the default branch itself, the remote's.
+
+To compare with another, name it: `review-relay --merge-base BASE`.
 
 ### Reviewing changes incrementally
 

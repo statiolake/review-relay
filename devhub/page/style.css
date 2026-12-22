@@ -98,6 +98,9 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
 .tool-row select { height: 24px; font-size: 12px; }
 #revision-input { height: 24px; padding: 0 6px; font-size: 12px; }
 #base { overflow: hidden; text-overflow: ellipsis; }
+#base-how, #revision-error { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+#base-how { color: var(--fg-2); }
+#revision-error { color: var(--danger); }
 
 /* ---- File tree ---- */
 #tree { flex: 1; padding: 4px 0 12px; }

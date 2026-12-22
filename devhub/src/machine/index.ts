@@ -58,8 +58,11 @@ export function activate(ctx: ExtensionContext): void {
     log: ctx.log,
   });
 
-  const files = async (scope: Scope): Promise<FilesAnswer> =>
-    (await core.request("GET", scopedPath("/v1/files", scope))) as FilesAnswer;
+  const files = async (scope: Scope, reread = false): Promise<FilesAnswer> =>
+    (await core.request(
+      "GET",
+      scopedPath("/v1/files", scope, reread ? { reread: "1" } : {}),
+    )) as FilesAnswer;
 
   let said: string | undefined;
   const tell = async (changed: Changed): Promise<void> => {
@@ -104,7 +107,10 @@ export function activate(ctx: ExtensionContext): void {
   running = { core, follower };
 
   ctx.handle(MACHINE.session, async () => (await core.session()) as unknown as Json);
-  ctx.handle(MACHINE.files, async (scope) => (await files(parseScope(scope))) as unknown as Json);
+  ctx.handle(
+    MACHINE.files,
+    async (scope, reread) => (await files(parseScope(scope), reread === true)) as unknown as Json,
+  );
   ctx.handle(MACHINE.view, async (scope, path, full) => {
     const query: Record<string, string> = { path: text(path, "path") };
     if (full === true) query.full = "1";

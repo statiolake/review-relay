@@ -17,12 +17,16 @@
         </select>
         <span id="base" class="chip"></span>
       </div>
-      <form id="revision" class="tool-row" hidden>
+      <!-- Not a form: DevHub's frame may submit none, and its submit event never comes. -->
+      <div id="revision" class="tool-row" hidden>
         <input id="revision-input" type="text" list="recent" spellcheck="false" autocomplete="off"
-          placeholder="X か X..." title="X (X から作業ツリー) か X... (X と HEAD のマージベースから)">
+          placeholder="ブランチ名かリビジョン" aria-label="差分の基準" aria-describedby="revision-error"
+          title="Enter で決定。ブランチなら、そこから分かれたところからの差分。コミットやタグなら、それ自身から (X... と書くと、分かれたところから)">
         <datalist id="recent"></datalist>
         <button id="forget" type="button" class="ghost square" data-icon="close" title="履歴から消す"></button>
-      </form>
+      </div>
+      <p id="revision-error" role="alert" hidden></p>
+      <p id="base-how" hidden></p>
       <div id="progress" title="確認済みのファイル">
         <div class="meter"><div id="progress-fill"></div></div>
         <span id="progress-text"></span>

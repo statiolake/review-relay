@@ -269,24 +269,6 @@ func TestHashIgnoresTheOldSide(t *testing.T) {
 	}
 }
 
-func TestDetectBaseBranch(t *testing.T) {
-	dir := repo(t)
-	if base, err := DetectBaseBranch(dir); err != nil || base != "main" {
-		t.Fatalf("local: %q %v", base, err)
-	}
-	git(t, dir, "update-ref", "refs/remotes/origin/develop", "HEAD")
-	git(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
-	if base, err := DetectBaseBranch(dir); err != nil || base != "origin/develop" {
-		t.Fatalf("origin: %q %v", base, err)
-	}
-	git(t, dir, "branch", "-m", "main", "topic")
-	git(t, dir, "update-ref", "-d", "refs/remotes/origin/develop")
-	git(t, dir, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
-	if _, err := DetectBaseBranch(dir); err == nil {
-		t.Fatal("no base accepted")
-	}
-}
-
 func TestCountsFollowRenamesAndSkipBinaries(t *testing.T) {
 	dir := repo(t)
 	git(t, dir, "mv", "old name.txt", "new name.txt")

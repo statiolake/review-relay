@@ -1,6 +1,7 @@
 /**
  * A scope as the core's diff arguments (`scope=` of every request about
- * files). Which forms are taken is the core's rule (`workspace.ParseScope`):
+ * files). Which forms are taken, and what a name means, is the core's rule
+ * (`workspace.WithScope`):
  * anything else it refuses with a sentence saying what to write, so this
  * only says the person's `X...` the core's way.
  */

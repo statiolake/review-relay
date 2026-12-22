@@ -156,7 +156,7 @@ describe("the machine part", () => {
     expect(session).toEqual({ root: folder, owner: true });
 
     const branch = await part.call<FilesAnswer>("files", BRANCH);
-    expect(branch.diff.base?.name).toBe("main");
+    expect(branch.diff.base).toMatchObject({ name: "main", by: "nearest" });
     expect(branch.diff.args).toEqual(["--merge-base", "main"]);
     expect(paths(branch)).toEqual(["M a.txt", "A new.txt", "R src/c.txt"]);
 
@@ -166,7 +166,14 @@ describe("the machine part", () => {
     expect(uncommitted.files.find((f) => f.path === "new.txt")?.untracked).toBe(true);
 
     const fromMain = await part.call<FilesAnswer>("files", { kind: "revision", revision: "main" });
-    expect(fromMain.diff.args).toEqual(["main"]);
+    // A branch: from where this one left it, as `branch`'s base is taken.
+    expect(fromMain.diff.args).toEqual(["--merge-base", "main"]);
+    expect(fromMain.diff.base?.by).toBe("name");
+    const fromCommit = await part.call<FilesAnswer>("files", { kind: "revision", revision: "HEAD~1" });
+    expect(fromCommit.diff.args).toEqual(["HEAD~1"]);
+    await expect(part.call("files", { kind: "revision", revision: "nowhere" })).rejects.toThrow(
+      'there is no branch, tag or commit "nowhere"',
+    );
     const mergeBase = await part.call<FilesAnswer>("files", {
       kind: "revision",
       revision: "main...",

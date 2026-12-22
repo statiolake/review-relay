@@ -75,7 +75,7 @@ const A_VIEW: ViewAnswer = {
 };
 
 function filesOf(...files: ReviewFile[]): FilesAnswer {
-  return { files, reviewed: {}, diff: { args: ["HEAD"], base: { name: "HEAD", commit: "abcdef0123" } } };
+  return { files, reviewed: {}, diff: { args: ["HEAD"], base: { name: "HEAD", commit: "abcdef0123", by: "name" } } };
 }
 
 type Told = { type: string } & Record<string, unknown>;
@@ -153,6 +153,8 @@ async function shown(
         review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
         return undefined;
       case "files":
+        if ((args[0] as { revision?: string }).revision === "nowhere")
+          throw new Error('there is no branch, tag or commit "nowhere"');
         return files as unknown as Json;
       case "view": {
         const path = args[1] as string;
@@ -501,6 +503,22 @@ describe("the review page", () => {
     await t.ask("forget", { revision: "main..." });
     expect(t.state().recent).toEqual([]);
     await expect(t.ask("scope", { kind: "worktree" })).rejects.toThrow("branch, uncommitted or revision");
+  });
+
+  it("refuses a revision the core does not know where it was written, the review as it was", async () => {
+    const t = await shown();
+    const before = t.state();
+    await expect(t.ask("revision", { revision: "nowhere" })).rejects.toThrow(
+      '「nowhere」とは比べられません: there is no branch, tag or commit "nowhere"',
+    );
+    expect(t.state()).toEqual(before);
+    await expect(t.ask("revision", { revision: " " })).rejects.toThrow("ブランチ名かリビジョン");
+  });
+
+  it("has the branch's base found anew when the person reads the review again", async () => {
+    const t = await shown();
+    await t.ask("reread");
+    expect(t.calls.filter((c) => c.method === "files").at(-1)?.args).toEqual([t.state().scope, true]);
   });
 
   it("tells a refusal of the core's, and ignores a change told for another scope", async () => {

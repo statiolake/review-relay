@@ -168,6 +168,7 @@ func TestTheBranchAgainstItsBase(t *testing.T) {
 	l := f.files()
 	if l.Diff == nil || l.Diff.Base == nil || l.Diff.Base.Name != "origin/main" ||
 		l.Diff.Base.Commit != runGit(t, f.repo, "merge-base", "HEAD", "origin/main") ||
+		l.Diff.Base.By != workspace.ByNearest ||
 		!slices.Equal(l.Diff.Args, []string{"--merge-base", "origin/main"}) {
 		t.Fatalf("diff: %+v", l.Diff)
 	}
@@ -338,9 +339,16 @@ func TestScopesAreOnlyTheWorkTreesDiffs(t *testing.T) {
 	if l := f.files(); len(l.Files) != 3 || l.Diff.Base.Name != "origin/main" {
 		t.Fatalf("X...: %+v", l)
 	}
+	left := runGit(t, f.repo, "rev-parse", "origin/main")
+	// origin's main goes on: what it got since is not this branch's undoing.
+	runGit(t, f.repo, "update-ref", "refs/remotes/origin/main", runGit(t, f.repo, "commit-tree", "-p", "origin/main", "-m", "on", "origin/main^{tree}"))
 	f.use(`["origin/main"]`)
-	if l := f.files(); l.Diff.Base.Commit != runGit(t, f.repo, "rev-parse", "origin/main") {
-		t.Fatalf("X: %+v", l.Diff)
+	if l := f.files(); l.Diff.Base.Commit != left || !slices.Equal(l.Diff.Args, []string{"--merge-base", "origin/main"}) {
+		t.Fatalf("a branch: %+v", l.Diff)
+	}
+	f.use(`["` + left + `"]`)
+	if l := f.files(); !slices.Equal(l.Diff.Args, []string{left}) || l.Diff.Base.Commit != left {
+		t.Fatalf("a commit: %+v", l.Diff)
 	}
 	for scope, want := range map[string]string{
 		`["a..b"]`:                 "range",
@@ -351,7 +359,7 @@ func TestScopesAreOnlyTheWorkTreesDiffs(t *testing.T) {
 		`[""]`:                     "name a revision",
 		`[]`:                       "name a scope",
 		`"--branch"`:               "JSON array",
-		`["no-such-revision"]`:     "no-such-revision",
+		`["no-such-revision"]`:     `there is no branch, tag or commit "no-such-revision"`,
 		`["--branch","--cached"]`:  "not a scope",
 		`["--merge-base","a b"]`:   "not a revision",
 		`["--merge-base","a..b"]`:  "range",

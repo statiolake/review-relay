@@ -374,8 +374,13 @@ function renderTools() {
   const base = state.diff?.base;
   $('#base').textContent = base ? `基準 ${base.name} (${base.commit.slice(0, 7)})` : '';
   $('#base').title = state.diff ? `git diff ${state.diff.args.join(' ')}` : '';
+  const how = base ? baseHow(base) : null;
+  $('#base-how').hidden = !how;
+  $('#base-how').textContent = how?.text ?? '';
+  $('#base-how').title = how?.title ?? '';
   const revising = scope.kind === 'revision' || state.pendingRevision;
   $('#revision').hidden = !revising;
+  if (!revising) sayRevision(null);
   const input = $('#revision-input');
   if (document.activeElement !== input) input.value = scope.kind === 'revision' ? scope.revision : '';
   $('#recent').replaceChildren(...snapshot.recent.map(one => el('option', { value: one })));
@@ -390,6 +395,32 @@ function renderTools() {
   $('#submit-review').textContent = submitLabel;
   $('#header-submit').textContent = submitLabel;
   renderAgent(snapshot);
+}
+
+/**
+ * How the branch's base was chosen (the core's `base.by`), under its name:
+ * a guess is seen as one, and its title says how to name another. None for
+ * a base the person named.
+ */
+function baseHow(base) {
+  const text = {
+    pullRequest: `PR #${base.pullRequest} のベース`,
+    nearest: base.tied ? `いちばん近い親ブランチ (ほか ${base.tied} 本も同じ近さ)` : 'いちばん近い親ブランチ',
+    default: '既定のブランチ',
+    name: null,
+  }[base.by];
+  if (text === undefined) throw new Error(`the core chose a base in a way this page does not know: ${base.by}`);
+  if (text === null) return null;
+  return {
+    text: base.doubt ? `${text}。PR のベースは確かめられていません` : text,
+    title: [...(base.doubt ? [base.doubt] : []), '違うときは「指定」を選んで、ブランチ名を書いてください。'].join('\n'),
+  };
+}
+
+/** What is wrong with the base the person wrote, under where it was written; `null` for nothing. */
+function sayRevision(sentence) {
+  $('#revision-error').hidden = sentence === null;
+  $('#revision-error').textContent = sentence ?? '';
 }
 
 /**
@@ -479,20 +510,29 @@ $('#scope').addEventListener('change', async event => {
   }
   await api('scope', { kind, revision });
 });
-$('#revision').addEventListener('submit', async event => {
+$('#revision-input').addEventListener('input', () => sayRevision(null));
+$('#revision-input').addEventListener('keydown', async event => {
+  if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
   event.preventDefault();
-  const revision = $('#revision-input').value;
-  $('#revision-input').blur();
-  state.pendingRevision = false;
-  await api('revision', { revision });
-});
-$('#revision-input').addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.isComposing) {
-    event.preventDefault();
-    state.pendingRevision = false;
-    event.target.blur();
-    renderTools();
+  const input = event.target;
+  if (event.key === 'Enter') {
+    const revision = input.value;
+    sayRevision(null);
+    try {
+      await api('revision', { revision });
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      // Said here, and what was written stays to be mended.
+      if (input.value === revision) sayRevision(error.message);
+      return;
+    }
+    // Written on since: that is not decided yet.
+    if (input.value !== revision) return;
   }
+  sayRevision(null);
+  state.pendingRevision = false;
+  input.blur();
+  renderTools();
 });
 $('#forget').addEventListener('click', () => api('forget', { revision: scopeOf().revision }));
 for (const button of document.querySelectorAll('#list-toggle button')) {

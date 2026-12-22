@@ -8,9 +8,10 @@
 /**
  * What the diff is taken against; its right side is always the work tree.
  * `branch` is the core's `--branch` (the base is the core's choice, named
- * in `FilesAnswer.diff.base`), `uncommitted` is `HEAD`, `revision` the text
- * the person wrote: `X` (from `X`) or `X...` (from the merge base of `X`
- * and `HEAD`).
+ * in `FilesAnswer.diff.base` with how it was chosen), `uncommitted` is
+ * `HEAD`, `revision` the text the person wrote: `X` (a branch: from where
+ * this one left it; any other revision: from it) or `X...` (from the merge
+ * base of `X` and `HEAD`, whatever `X` is).
  */
 export type Scope =
   | { readonly kind: "branch" }
@@ -40,10 +41,23 @@ export interface DiffInfo {
   /** The arguments git ran, `--branch` resolved to `--merge-base <base>`. */
   readonly args: readonly string[];
   /** The one revision or merge base the work tree is compared with. */
-  readonly base: { readonly name: string; readonly commit: string } | null;
+  readonly base: DiffBase | null;
 }
 
-/** `files(scope)`. */
+export interface DiffBase {
+  readonly name: string;
+  readonly commit: string;
+  /** How it was chosen: `branch`'s base by the core, else the scope's own (`name`). */
+  readonly by: "pullRequest" | "nearest" | "default" | "name";
+  /** The number of the pull request whose base it is. */
+  readonly pullRequest?: number;
+  /** How many more branches fit as well. */
+  readonly tied?: number;
+  /** Why a pull request's base could not be known or taken: this may not be it. */
+  readonly doubt?: string;
+}
+
+/** `files(scope, reread)`; with `reread`, the branch's base is found anew, GitHub asked again. */
 export interface FilesAnswer {
   readonly files: readonly ReviewFile[];
   /** Every mark of the diff, `path → id`, a file's that left the diff too. */

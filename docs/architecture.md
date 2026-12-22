@@ -63,8 +63,13 @@ root sees the same threads and the same marks.
   added, line counts and each file's content id (its git blob id); a
   file's view (every line, its change drawn in place, both line numbers; an
   unchanged file as it is); a snapshot against now; the base a branch is
-  compared with (`--branch`: the default branch of `upstream` or `origin`,
-  else a local `main` or `master`).
+  compared with (`base.go`: its open pull request's, asked with `gh`, else
+  the nearest branch in history). Finding it is five walks of history
+  at most, however many branches there are, not one per branch, and it is
+  remembered while `HEAD` and the branches stay as they are; what GitHub
+  said is held for five minutes, or until the review is read again
+  (`reread`). GitHub out of reach is told with the base (`doubt`), never
+  waited on for more than five seconds.
 - `internal/server`: one loopback HTTP API under `/v1/` for every client
   (below). It serves no page, so every browser `Origin` is refused, as is
   a foreign `Host` (DNS rebinding).
@@ -79,10 +84,14 @@ windows with different diffs, an editor and DevHub share one review.
 - `scope=<JSON array>`: a front-end's scope, a diff whose right side is
   always the work tree, in one of four forms — `["--branch"]` (what the
   branch changes, uncommitted work included), `["HEAD"]` (what is not
-  committed), `["X"]` (from revision `X`), `["--merge-base","X"]` (from the
-  merge base of `X` and `HEAD`). Anything else — a range `X..Y` or
+  committed), `["X"]` (from `X`: a branch, from where this one left it, as
+  `--branch`'s base is taken; any other revision, from it as it is),
+  `["--merge-base","X"]` (from the merge base of `X` and `HEAD`, whatever
+  `X` is). A branch only a remote has needs no remote's name. Anything
+  else — a range `X..Y` or
   `X...Y`, `--cached`, other flags, pathspecs — is refused with a sentence
-  saying what to write (`workspace.ParseScope`).
+  saying what to write (`workspace.ParseScope`), and so is a name that is
+  no branch, tag or commit.
 - `args=<JSON array>`: any `git diff` arguments (the viewer's command
   line); `null` is file mode.
 - neither: file mode (every file of the root, as it is).
@@ -154,7 +163,7 @@ answers by `id`.
 | Request | |
 | --- | --- |
 | `GET /v1/session` | `{ root, layout, diff, diffArgs }` (the diff the query names; also in `attached`) |
-| `GET /v1/files` | `{ files, reviewed, diff }`: each file `{ path, oldPath?, status, hash, added?, deleted?, untracked?, viewed? }` — `status` a git letter (A M D R C T U), `hash` the new side's blob id (or `deleted`), `added`/`deleted` line counts (absent for a binary file), `untracked` a file git does not know (status A), `viewed` `"viewed"` or `"changed"` (since it was marked) or absent; `reviewed` every mark of the diff, `path → id`, a file's that left the diff too; `diff` `{ args, base }` (`args` as git runs them, `--branch` resolved; `base` `{ name, commit }` for one revision or merge base against the work tree, else null), or null in file mode |
+| `GET /v1/files` | `{ files, reviewed, diff }`: each file `{ path, oldPath?, status, hash, added?, deleted?, untracked?, viewed? }` — `status` a git letter (A M D R C T U), `hash` the new side's blob id (or `deleted`), `added`/`deleted` line counts (absent for a binary file), `untracked` a file git does not know (status A), `viewed` `"viewed"` or `"changed"` (since it was marked) or absent; `reviewed` every mark of the diff, `path → id`, a file's that left the diff too; `diff` `{ args, base }` (`args` as git runs them, `--branch` resolved; `base` `{ name, commit, by, pullRequest?, tied?, doubt? }` for one revision or merge base against the work tree, else null: `by` how it was chosen — `pullRequest` (number `pullRequest`), `nearest` (with `tied` more branches that fit as well), `default` (on the default branch itself) or `name` (the scope's own) — and `doubt` why a pull request's base could not be known or taken), or null in file mode. `&reread=1` finds `--branch`'s base anew, GitHub asked again |
 | `GET /v1/view?path=P[&full=1]` | one file: `{ path, status?, oldPath?, changed, sinceReview?, sinceLines?, binary?, notice?, lines, version }`, each line `{ k, o?, n?, t }` (`k` `" "`, `"+"`, `"-"`; `o`/`n` one-based old and new numbers). A file changed since its mark is drawn against the snapshot (`sinceReview`) unless `full=1`: then the whole diff, with `sinceLines` the new side's lines changed since. `changed` false: a file of no change, as it is. `version` changes whenever the view does |
 | `PUT /v1/reviewed` | `{ path, hash }` or `{ files: [{ path, hash }, …] }`: mark files viewed with the content seen (`hash` from `/v1/files`; 409 if it moved on since, 400 for a file not in the diff), or clear a mark (`hash: ""`). All or nothing |
 | `DELETE /v1/reviewed` | clear every mark of the diff |

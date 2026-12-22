@@ -32,8 +32,8 @@ const usage = `Usage:
   Options:
     --devtools    enable the web inspector
     --branch      view everything this branch changes, uncommitted work included:
-                  git diff --merge-base with the default branch of upstream or
-                  origin, else local main or master
+                  git diff --merge-base with the base of its open pull request
+                  (asked with gh), else the nearest branch it was cut from
     --wait        return only once the review's window has closed (macOS; the
                   window always blocks elsewhere)
     --no-window   do not open a window; print the viewer URL to open in a browser
@@ -133,11 +133,16 @@ func run(args []string) error {
 		if len(args) > 0 {
 			return errors.New("--branch takes no diff arguments; use --merge-base BASE to name the base")
 		}
-		base, err := workspace.DetectBaseBranch(".")
+		ws, err := workspace.Open(".", []string{workspace.BranchFlag})
 		if err != nil {
 			return err
 		}
-		diffArgs = []string{"--merge-base", base}
+		base, err := ws.Base()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "review-relay: compared with %s (%s); to compare with another: --merge-base BASE\n", base.Name, base.How())
+		diffArgs = ws.DiffArgs
 	}
 	if opts["--no-window"] {
 		return serve(diffArgs)

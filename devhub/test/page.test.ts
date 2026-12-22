@@ -31,7 +31,7 @@ const FIXTURE = {
       { path: "src/b.ts", status: "M", hash: "b", added: 1, deleted: 0 },
     ],
     reviewed: {},
-    diff: { args: ["main..."], base: { name: "main", commit: "0123456789abcdef" } },
+    diff: { args: ["main..."], base: { name: "main", commit: "0123456789abcdef", by: "nearest" } as Record<string, unknown> },
   },
   views: {
     "src/a.ts": { path: "src/a.ts", status: "M", changed: true, lines: lines(30, [3]), version: "a1" },
@@ -79,8 +79,10 @@ function fakeDevhub(fixture: Fixture) {
   let agents = fixture.agents;
   let helloRefusals = fixture.helloRefusals;
   let nextId = 10;
+  let scope: Record<string, unknown> = { kind: "branch" };
+  let recent: unknown[] = [];
   const snapshot = () => ({
-    root: "/work", scope: { kind: "branch" }, recent: [], list: "tree", sinceViewed: false, onlyUnviewed: false,
+    root: "/work", scope, recent, list: "tree", sinceViewed: false, onlyUnviewed: false,
     mode: "review", comments, elements, picked: kept, summary: "", layout: "split", agents, agent,
   });
   const tell = (message: unknown) => setTimeout(() => { for (const fn of listeners) fn(message); });
@@ -150,6 +152,15 @@ function fakeDevhub(fixture: Fixture) {
           tell({ type: "snapshot", snapshot: snapshot() });
           break;
         }
+        case "revision":
+          if (message.args.revision === "nowhere") {
+            refusal = "「nowhere」とは比べられません";
+            break;
+          }
+          scope = { kind: "revision", revision: message.args.revision };
+          recent = [message.args.revision];
+          tell({ type: "snapshot", snapshot: snapshot() });
+          break;
         case "submit":
           value = agent?.name ?? null;
           break;
@@ -238,6 +249,81 @@ describe("a failure", () => {
     );
     await page.waitForTimeout(100);
     expect(await unhandled(page)).toEqual([]);
+    await page.close();
+  });
+});
+
+describe("the base of the diff", () => {
+  it("is taken as it is written, with Enter, in a frame that may submit no form; one that is not there is said there", async () => {
+    const outer = await browser.newPage({ viewport: WIDE });
+    await outer.route(`${ORIGIN}/**`, async (route) => {
+      const path = new URL(route.request().url()).pathname.slice(1);
+      if (path === "devhub.html") {
+        // As DevHub draws a page's frame (its `Frame.tsx`).
+        await route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><iframe sandbox="allow-scripts allow-same-origin" src="${ORIGIN}/index.html" style="width:1300px;height:700px"></iframe>`,
+        });
+        return;
+      }
+      const file = path.startsWith("highlight/") ? join(HIGHLIGHT, path.slice("highlight/".length)) : join(PAGE, path);
+      await route.fulfill({ body: await readFile(file), contentType: TYPES[extname(file)] ?? "application/octet-stream" });
+    });
+    await outer.addInitScript(fakeDevhub, FIXTURE);
+    await outer.goto(`${ORIGIN}/devhub.html`);
+    const page = outer.frameLocator("iframe");
+    await page.locator("#content .row").first().waitFor({ timeout: 10_000 });
+
+    await page.locator("#scope").selectOption("revision");
+    const input = page.locator("#revision-input");
+    await input.fill("nowhere");
+    await input.press("Enter");
+    await page.locator("#revision-error").waitFor();
+    expect(await page.locator("#revision-error").textContent()).toBe("「nowhere」とは比べられません");
+    expect(await page.locator("#error").isHidden()).toBe(true);
+    expect(await input.inputValue()).toBe("nowhere");
+
+    await input.fill("feature-parent");
+    expect(await page.locator("#revision-error").isHidden()).toBe(true);
+    await input.press("Enter");
+    await expect.poll(() => input.evaluate((one) => one === document.activeElement)).toBe(false);
+    expect(await input.inputValue()).toBe("feature-parent");
+    expect(await page.locator("#scope").inputValue()).toBe("revision");
+    const asked = await page.locator("body").evaluate(() =>
+      (window as unknown as { __requests: { op: string; args: unknown }[] }).__requests.filter((one) => one.op === "revision"),
+    );
+    expect(asked.map((one) => one.args)).toEqual([{ revision: "nowhere" }, { revision: "feature-parent" }]);
+    await outer.close();
+  });
+
+  it("is said with how it was chosen, and what may be wrong with it", async () => {
+    const page = await open(WIDE);
+    const how = page.locator("#base-how");
+    expect(await page.locator("#base").textContent()).toBe("基準 main (0123456)");
+    expect(await how.textContent()).toBe("いちばん近い親ブランチ");
+    const say = (base: Record<string, unknown>) =>
+      page.evaluate(
+        ([files, one]) =>
+          (window as unknown as { __tell: (m: unknown) => void }).__tell({
+            type: "files",
+            files: { ...(files as object), diff: { args: [], base: { name: "x", commit: "0123456789", ...(one as object) } } },
+            error: null,
+          }),
+        [FIXTURE.files, base] as const,
+      );
+    for (const [base, text] of [
+      [{ by: "pullRequest", pullRequest: 12 }, "PR #12 のベース"],
+      [{ by: "nearest", tied: 3 }, "いちばん近い親ブランチ (ほか 3 本も同じ近さ)"],
+      [{ by: "nearest", doubt: "gh is not installed" }, "いちばん近い親ブランチ。PR のベースは確かめられていません"],
+      [{ by: "default" }, "既定のブランチ"],
+    ] as const) {
+      await say(base);
+      await expect.poll(() => how.textContent()).toBe(text);
+    }
+    expect(await how.getAttribute("title")).toContain("「指定」");
+    await say({ by: "name" });
+    await expect.poll(() => how.isHidden()).toBe(true);
+    await noErrors(page);
     await page.close();
   });
 });

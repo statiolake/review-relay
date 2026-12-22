@@ -542,12 +542,23 @@ export class ReviewPage {
     else await this.#reread();
   }
 
+  /**
+   * A base the person wrote. It is read before it is taken: one the core
+   * refuses (no such branch) is refused where it was written, and the review
+   * stays as it is.
+   */
   async #revision(written: string): Promise<void> {
     const state = this.#state!;
     const revision = written.trim();
-    if (revision === "") throw new Error("リビジョンを書いてください。");
+    if (revision === "") throw new Error("ブランチ名かリビジョンを書いてください。");
+    const scope: Scope = { kind: "revision", revision };
+    try {
+      await this.#io.machine(MACHINE.files, scope as unknown as Json);
+    } catch (error: unknown) {
+      throw new Error(`「${revision}」とは比べられません: ${message(error)}`);
+    }
     await this.#setScope(
-      { kind: "revision", revision },
+      scope,
       [revision, ...state.recent.filter((one) => one !== revision)].slice(0, 10),
     );
   }
@@ -558,6 +569,7 @@ export class ReviewPage {
       this.#files = (await this.#io.machine<Json>(
         MACHINE.files,
         state.scope as unknown as Json,
+        true,
       )) as unknown as FilesAnswer;
       this.#error = undefined;
     } catch (error: unknown) {

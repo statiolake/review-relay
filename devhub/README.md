@@ -19,6 +19,16 @@ speaking `src/ui/frame.ts`'s messages).
   replies (a new comment on the same lines, also offered on a comment in the
   code), and the overall comment, how comments are sent and the Agent move
   into it. `C` opens it (on a wide page, `C` shows or hides the column).
+- **The base** (基準): ブランチ is the core's `--branch` — the base of the
+  branch's open pull request, else the nearest branch it was cut from — with
+  its name, its commit and how it was chosen under the choice, and what may
+  be wrong with it when GitHub could not be asked (`gh` must be on the
+  machine's PATH and signed in). 指定 takes a name, with Enter: a branch is
+  compared from where this one left it, a commit or a tag from itself, and
+  `X...` from the merge base with `X`. A name the core does not know is
+  refused under the field, and the review stays as it was. 再読込 finds the
+  base anew. The field is no `<form>`: DevHub's frame is sandboxed without
+  `allow-forms`, so a form's `submit` event never comes in it.
 - **Choosing the Agent** (送り先): with two or more Agents in the Workspace
   (`agents.list`, DevHub `681f0b8c`) the page offers them in a choice; the
   person's choice is kept in the Workspace's storage (`agent`) and sends go
@@ -60,7 +70,8 @@ speaking `src/ui/frame.ts`'s messages).
   `unhandledrejection` listeners show each failure in its banner and handle
   it (`preventDefault`), so DevHub, which says over a frame what the frame
   leaves unhandled, does not say it again. A refusal of the part (the
-  `error` of a `response`) is its sentence; anything else is a bug of the
+  `error` of a `response`) is its sentence, there or where what was refused
+  was written (the base's field); anything else is a bug of the
   page, shown with its stack. Its scripts must be of the frame's own origin
   for that: on a DevHub whose frames are opaque-origin (before DevHub
   `ede3c9b4`) Chromium hides what they throw ("Script error.") and drops

@@ -36,6 +36,11 @@ type Workspace struct {
 	// env is added to git's environment (e.g. GIT_DIR), so a long-running
 	// process can serve requests made from shells with different settings.
 	env []string
+	// bases finds what --branch compares with; every diff of a workspace
+	// shares it.
+	bases *finder
+	// found is the base --branch found, for this diff.
+	found *chosen
 }
 
 // Open resolves the workspace containing dir. diffArgs == nil selects plain
@@ -60,7 +65,7 @@ func OpenEnv(dir string, diffArgs []string, env []string) (*Workspace, error) {
 	} else if !info.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", abs)
 	}
-	w := &Workspace{Root: abs, env: slices.Clone(env)}
+	w := &Workspace{Root: abs, env: slices.Clone(env), bases: &finder{}}
 	top, err := w.runGit(abs, "rev-parse", "--show-toplevel")
 	if err == nil {
 		w.Root, err = filepath.EvalSymlinks(strings.TrimSpace(string(top)))
@@ -88,7 +93,7 @@ func Root(dir string, env []string) (string, error) {
 // what the branch changes (BranchArgs). The arguments are tried once, so a
 // typo fails here.
 func (w *Workspace) WithDiff(diffArgs []string) (*Workspace, error) {
-	d := &Workspace{Root: w.Root, Git: w.Git, env: w.env}
+	d := &Workspace{Root: w.Root, Git: w.Git, env: w.env, bases: w.bases}
 	if diffArgs == nil {
 		return d, nil
 	}
@@ -99,11 +104,12 @@ func (w *Workspace) WithDiff(diffArgs []string) (*Workspace, error) {
 		if len(diffArgs) != 1 {
 			return nil, errors.New("--branch takes no other diff arguments; use --merge-base BASE to name the base")
 		}
-		base, err := w.detectBaseBranch()
+		base, err := w.baseBranch()
 		if err != nil {
 			return nil, err
 		}
-		diffArgs = []string{"--merge-base", base}
+		d.found = &base
+		diffArgs = []string{"--merge-base", base.name}
 	}
 	d.DiffArgs = slices.Clone(diffArgs)
 	d.includeUntracked = comparesWithWorkTree(diffArgs)
@@ -114,13 +120,29 @@ func (w *Workspace) WithDiff(diffArgs []string) (*Workspace, error) {
 }
 
 // BranchFlag, alone, diffs what the branch changes, uncommitted work
-// included: `--merge-base` with the base DetectBaseBranch finds.
+// included: `--merge-base` with the branch baseBranch finds.
 const BranchFlag = "--branch"
+
+// WithScope is the same workspace showing a front-end's scope (ParseScope):
+// WithDiff, with a revision the scope names read as scopeRevision says.
+func (w *Workspace) WithScope(scope []string) (*Workspace, error) {
+	args, err := ParseScope(scope)
+	if err != nil {
+		return nil, err
+	}
+	if w.Git && args[0] != BranchFlag {
+		if args, err = w.scopeRevision(args[len(args)-1], len(args) == 2); err != nil {
+			return nil, err
+		}
+	}
+	return w.WithDiff(args)
+}
 
 // ParseScope checks a scope: a diff whose right side is the work tree, in
 // one of the forms a front-end offers — "--branch" (what the branch
-// changes), a revision X ("HEAD": what is not committed), or
-// "--merge-base X" (from the merge base of X and HEAD). Anything else (a
+// changes), a revision X ("HEAD": what is not committed; a branch: from
+// where this one left it), or "--merge-base X" (from the merge base of X
+// and HEAD, whatever X is). Anything else (a
 // range X..Y, --cached, other flags) is refused with a sentence saying what
 // to write, rather than drawn as something it is not.
 func ParseScope(scope []string) ([]string, error) {
@@ -151,10 +173,41 @@ func ParseScope(scope []string) ([]string, error) {
 }
 
 // Base is what a diff whose right side is the work tree is taken against:
-// the revision as named (the base --branch found, for it) and the commit.
+// the revision as named (the base --branch found, for it), the commit, and
+// how it was chosen.
 type Base struct {
 	Name   string `json:"name"`
 	Commit string `json:"commit"`
+	// By is ByPullRequest, ByNearest or ByDefault for --branch, else ByName.
+	By string `json:"by"`
+	// PullRequest is the number of the pull request whose base it is.
+	PullRequest int `json:"pullRequest,omitempty"`
+	// Tied counts the other branches that fit as well: they too have the
+	// commit this one was cut from.
+	Tied int `json:"tied,omitempty"`
+	// Doubt is why the base of a pull request could not be known or taken,
+	// so that this may not be it.
+	Doubt string `json:"doubt,omitempty"`
+}
+
+// How says how the base was chosen, for a person: "" for the one named.
+func (b Base) How() string {
+	how := ""
+	switch b.By {
+	case ByPullRequest:
+		how = fmt.Sprintf("the base of pull request #%d", b.PullRequest)
+	case ByNearest:
+		how = "the nearest branch"
+	case ByDefault:
+		how = "the default branch"
+	}
+	if b.Tied > 0 {
+		how += fmt.Sprintf(", as %d more are", b.Tied)
+	}
+	if b.Doubt != "" {
+		how += "; a pull request may have another: " + b.Doubt
+	}
+	return how
 }
 
 // Base names the diff's base when it compares one revision (or the merge
@@ -187,7 +240,11 @@ func (w *Workspace) Base() (*Base, error) {
 			return nil, err
 		}
 	}
-	return &Base{Name: name, Commit: strings.TrimSpace(string(commit))}, nil
+	base := &Base{Name: name, Commit: strings.TrimSpace(string(commit)), By: ByName}
+	if f := w.found; f != nil {
+		base.By, base.PullRequest, base.Tied, base.Doubt = f.by, f.pullRequest, f.tied, f.doubt
+	}
+	return base, nil
 }
 
 // NormalizeDiffArgs rewrites git diff arguments to a canonical spelling, so
@@ -611,38 +668,6 @@ func (w *Workspace) compareFiles(before, after string) ([]byte, error) {
 	return out, err
 }
 
-// DetectBaseBranch finds what a branch is compared against: the default branch
-// of the upstream or origin remote, else a local main or master.
-func DetectBaseBranch(dir string) (string, error) {
-	return (&Workspace{Root: dir}).detectBaseBranch()
-}
-
-func (w *Workspace) detectBaseBranch() (string, error) {
-	dir := w.Root
-	exists := func(ref string) bool {
-		_, err := w.runGit(dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-		return err == nil
-	}
-	for _, remote := range []string{"upstream", "origin"} {
-		if head, err := w.runGit(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/"+remote+"/HEAD"); err == nil {
-			if name := strings.TrimSpace(string(head)); exists(name) {
-				return name, nil
-			}
-		}
-		for _, name := range []string{"main", "master"} {
-			if exists("refs/remotes/" + remote + "/" + name) {
-				return remote + "/" + name, nil
-			}
-		}
-	}
-	for _, name := range []string{"main", "master"} {
-		if exists("refs/heads/" + name) {
-			return name, nil
-		}
-	}
-	return "", errors.New("could not find a base branch; use --merge-base BASE to name one")
-}
-
 // WithVersion sets v.Version from everything else in v.
 func WithVersion(v View) View {
 	h := sha256.New()
@@ -879,7 +904,19 @@ func splitZ(out []byte) []string {
 }
 
 func (w *Workspace) runGit(dir string, args ...string) ([]byte, error) {
+	return w.git(dir, "", args...)
+}
+
+// gitWithInput runs git in the root with input on its stdin.
+func (w *Workspace) gitWithInput(input string, args ...string) ([]byte, error) {
+	return w.git(w.Root, input, args...)
+}
+
+func (w *Workspace) git(dir, input string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	if len(w.env) > 0 {
 		cmd.Env = append(os.Environ(), w.env...)
 	}

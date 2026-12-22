@@ -96,7 +96,7 @@ func (s *Server) Endpoint() string { return "http://" + s.addr }
 // with SetAddr instead of Listen.
 //
 // The endpoints about files take the diff from the query: scope=<JSON array>
-// (a front-end's scope, workspace.ParseScope: ["--branch"], ["HEAD"], ["X"],
+// (a front-end's scope, workspace.WithScope: ["--branch"], ["HEAD"], ["X"],
 // ["--merge-base","X"]), or args=<JSON array> (any `git diff` arguments, the
 // viewer's; null is file mode); with neither, file mode.
 func (s *Server) Handler() http.Handler {
@@ -411,11 +411,11 @@ func (s *Server) diff(r *http.Request) (*workspace.Workspace, error) {
 		if json.Unmarshal([]byte(scope[0]), &list) != nil || list == nil {
 			return nil, badRequest(errors.New(`scope must be a JSON array of strings, e.g. ["--branch"]`))
 		}
-		parsed, err := workspace.ParseScope(list)
+		d, err := s.ws.WithScope(list)
 		if err != nil {
 			return nil, badRequest(err)
 		}
-		list = parsed
+		return d, nil
 	case hasArgs:
 		if json.Unmarshal([]byte(args[0]), &list) != nil {
 			return nil, badRequest(errors.New("args must be a JSON array of strings, or null for file mode"))
@@ -478,8 +478,12 @@ type fileEntry struct {
 // files lists the diff's files (every file, in file mode) with their marks.
 // reviewed holds every mark of the diff, a file's that has left it too: it
 // counts again when the file comes back. diff names the diff as git runs it
-// (--branch resolved) and its base, or is null in file mode.
+// (--branch resolved) and its base, or is null in file mode. With reread,
+// what --branch compares with is found anew, GitHub asked again.
 func (s *Server) files(r *http.Request) (int, any, error) {
+	if r.URL.Query().Has("reread") {
+		s.ws.ForgetBase()
+	}
 	d, err := s.diff(r)
 	if err != nil {
 		return 0, nil, err
