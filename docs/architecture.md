@@ -244,7 +244,7 @@ else.
   `std/watch` (its manifest reads `${root}` and `${git}`, the git
   directories, so a linked worktree is followed too) and the core's
   `state` events, and tells the `ui` part when the followed scope's files
-  change. It keeps the front-end's state (scope, recent revisions,
+  change. It keeps the front-end's state (scope,
   toggles, comments) in DevHub's `workspace.storage`. Its comments are
   DevHub's (messages to the Agent beside the area), not the core's
   threads, so it draws no `navigate` event. Its `ui` part
@@ -253,17 +253,19 @@ else.
   Workspace's page (`review.ts`), each reaching that Workspace's `machine`
   part (`part("machine", { workspace })`), following while shown
   (`follow`/`unfollow`, `review.changed`); its tree is one `frame` of the
-  extension's `page/` (the standalone viewer's layout, keys and feel: the
-  file tree, the inline or side-by-side diff, the comments panel, the
-  composer, the finder and the search, with the viewer's `highlight.js`
-  copied in by `scripts/devhub-extension.sh`), which asks the `ui` part
-  for everything over the frame's messages (`frame.ts`: the requests, the
-  events, the snapshot). What the frame draws is its model's
-  (`devhub/src/page/`, no DOM, bundled as `model.js`): the review as told
-  with what was pressed since laid over it until it is answered, the views
-  read, the drafts, the list's rows and the base's sentences; `page/app.js`
-  only draws it, by keys, so that what does not differ stays. It draws in DevHub's theme and the Editor's font
-  (`ui.theme()`, followed live); the messages to the
+  extension's `page/`, which asks the `ui` part for everything over the
+  frame's messages (`frame.ts`: the requests, the events, the snapshot).
+  The page is made of the parts DevHub serves its frames
+  (`/.devhub/parts.css`, `parts.js`: buttons, rows, menus, dialogs, motion,
+  and its theme and the Editor's font); only the rows of a diff are its own
+  drawing. What it shows is its model's (`devhub/src/page/`, no DOM): the
+  review as told with what was pressed since laid over it until it is
+  answered, the views read, the drafts, the rows of the list and of a diff,
+  the base's sentences. `devhub/src/view/` is one state (`state.ts`) and one
+  `draw` of it (`main.ts`), bundled as `page.js`. The code is coloured by
+  the viewer's `highlight.js` in the `ui` part, which is a Worker: a frame may
+  start none. The words being written and the place in the review are kept
+  in `workspace.storage`. The messages to the
   Agent are worded by the extension's settings (`review_comment`,
   `review_submitted`, `review_question`) and sent with `agents.send`.
 
