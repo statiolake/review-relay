@@ -53,6 +53,7 @@ const FIXTURE = {
   drafts: [] as object[],
   place: null as Kept | null,
   agent: { id: "a1", name: "Agent 1", link: "devhub:agent/a1" } as object | null,
+  others: [] as object[],
   /** The sentence `op` is refused with. */
   refuse: {} as Record<string, string>,
 };
@@ -75,7 +76,7 @@ function fakeDevhub(fixture: Fixture) {
   const toggles: Record<string, unknown> = { list: "tree", sinceViewed: true, onlyUnviewed: false, mode: "review", layout: "split", wrap: false };
   const tell = (message: unknown): void => heard.forEach((fn) => fn(message));
   const snapshot = () => ({
-    root: "/work", scope: { kind: "branch" }, ...toggles, comments, elements: [], picked: null, agents: fixture.agent === null ? [] : [fixture.agent], agent: fixture.agent,
+    root: "/work", scope: { kind: "branch" }, ...toggles, comments, elements: [], picked: null, agents: [...(fixture.agent === null ? [] : [fixture.agent]), ...fixture.others], agent: fixture.agent,
   }) as unknown as Snapshot;
   const answer = () => ({
     files: { operation: "", listing: "l1", files, reviewed: {}, diff: { args: ["main..."], base: { name: "main", commit: "0123456789abcdef", by: "nearest" } } },
@@ -324,11 +325,38 @@ describe("sending", () => {
     await done(page);
   });
 
+  it("with Agents and none chosen, asks which over the dialog", async () => {
+    const page = await open(1400, { comments: [comment(1, {})], agent: null, others: [{ id: "a1", name: "Agent 1", link: null }, { id: "a2", name: "Agent 2", link: null }] });
+    await page.keyboard.press("S");
+    await page.keyboard.press("Control+Enter");
+    await page.locator("#agents").getByText("Agent 2").click();
+    await expect.poll(() => asked(page, "chooseAgent")).toEqual([{ id: "a2" }]);
+    expect(await asked(page, "submit")).toEqual([]);
+    await done(page);
+  });
+
   it("with no Agent, says to start one", async () => {
     const page = await open(1400, { comments: [comment(1, {})], agent: null });
     await page.keyboard.press("S");
     expect(await page.locator("#send-to").textContent()).toContain("Agent を起動してください");
     expect(await page.locator("#send-answers [data-do=send]").isDisabled()).toBe(true);
+    await done(page);
+  });
+});
+
+describe("the keys", () => {
+  it("are back in the words being written when the page has them again", async () => {
+    const page = await open(1400);
+    await line(page, "added 3").waitFor();
+    await page.keyboard.press("a");
+    await page.keyboard.type("一");
+    // As a frame that is not shown loses them.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement).blur();
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.keyboard.type("二");
+    expect(await page.locator(".composer textarea").inputValue()).toBe("一二");
     await done(page);
   });
 });

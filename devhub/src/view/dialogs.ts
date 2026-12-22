@@ -8,10 +8,10 @@
 import { placed } from "../page/review.js";
 import { elementSaid, linesSaid } from "./cards.js";
 import { pendingCount, recipient } from "./comments.js";
-import { busyWords, byId, draw, el, pathOf } from "./dom.js";
+import { busyWords, byId, draw, el, openMenu, pathOf } from "./dom.js";
 import { COMMANDS, DONE, HELP, isDone, printed } from "./keys.js";
 import { Refusal } from "./part.js";
-import { change, review, say, state } from "./state.js";
+import { change, review, said, say, state } from "./state.js";
 import { summed, tellSummary } from "./writing.js";
 
 const dialog = (): HTMLDialogElement => byId<HTMLDialogElement>("dialog");
@@ -24,6 +24,7 @@ let refused: string | null = null;
 function open(...children: readonly (HTMLElement | false)[]): Promise<string> {
   const box = dialog();
   if (box.open) box.close("");
+  document.body.append(byId("agents"));
   box.replaceChildren(...children.filter((child) => child !== false));
   box.returnValue = "";
   box.showModal();
@@ -36,6 +37,7 @@ export function setUpDialog(): void {
   const box = dialog();
   box.addEventListener("close", () => {
     sending = false;
+    document.body.append(byId("agents"));
     const resolve = answered;
     answered = null;
     resolve?.(box.returnValue);
@@ -74,12 +76,15 @@ export function openSend(): void {
     el("div", { id: "send-list" }),
     el("div", { id: "send-to" }),
     el("div", { id: "send-answers", class: "dh-answers" }));
+  // Over a dialog only what is in it answers, the choice of the Agent too.
+  dialog().append(byId("agents"));
   sending = true;
   const field = byId<HTMLTextAreaElement>("summary");
   field.value = state.summary;
   field.addEventListener("input", () => summed(field.value));
   drawDialog();
   field.focus();
+  review.agents().catch(said);
 }
 
 /** Draws what may change in the dialog while it is open: what goes, the Agent, and how sending it is going. */
@@ -107,11 +112,11 @@ export function drawDialog(): void {
     refused !== null && el("p", { class: "dh-field-note", "data-tone": "error", role: "alert" }, refused),
   ]);
   const nothing = pendingCount() === 0 && !busy && state.summary.trim() === "";
-  draw(byId("send-answers"), JSON.stringify([busy, nothing, snapshot.agent === null]), () => [
+  draw(byId("send-answers"), JSON.stringify([busy, nothing, snapshot.agent === null, snapshot.agents.length]), () => [
     el("button", { class: "dh-button", type: "button", "data-do": "closeDialog" }, "閉じる"),
     el("button", {
       class: "dh-button", type: "button", "data-kind": "primary", "data-do": "send", "data-busy": busy, "aria-disabled": busy && "true",
-      disabled: nothing || snapshot.agent === null, title: `送信 (${DONE})`,
+      disabled: nothing || (snapshot.agent === null && snapshot.agents.length === 0), title: `送信 (${DONE})`,
     }, busyWords("送信")),
   ]);
 }
@@ -121,6 +126,12 @@ export const closeDialog = (): void => dialog().close("");
 /** Sends the review; refused, the dialog says why and everything is as it was. */
 export async function send(): Promise<void> {
   if (review.busy("submit")) return;
+  const { agent, agents } = review.shown.snapshot;
+  if (agent === null && agents.length > 0) {
+    // To whom is all that is missing: the press asks it.
+    openMenu("agents");
+    return;
+  }
   tellSummary();
   const { summary } = state;
   try {

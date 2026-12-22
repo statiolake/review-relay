@@ -76,7 +76,6 @@ export class Review {
   #snapshot: Snapshot | undefined;
   #shown: Shown | undefined;
   #nextId = -1;
-  #agentsAsked = 0;
 
   /** `changed`: `shown` is another now. `refused`: a request nothing waits for was refused. */
   constructor(ask: Ask, changed: () => void, refused: (error: unknown) => void) {
@@ -342,10 +341,8 @@ export class Review {
     }));
   }
 
-  /** The Workspace's Agents asked again, unless they were a moment ago. */
+  /** The Workspace's Agents asked again: DevHub does not say when they change. */
   async agents(): Promise<void> {
-    if (Date.now() - this.#agentsAsked < 10_000) return;
-    this.#agentsAsked = Date.now();
     await this.#ask("agents");
   }
 

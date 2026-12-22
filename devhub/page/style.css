@@ -337,7 +337,8 @@ dh-splitter {
 }
 
 #probe {
-  position: absolute;
+  /* Of no page: what is measured here is wider than a narrow one. */
+  position: fixed;
   visibility: hidden;
   white-space: pre;
 }
@@ -391,7 +392,7 @@ dh-splitter {
   font-variant-numeric: tabular-nums;
 }
 
-.num[data-line]:hover {
+.line .num[data-line]:hover {
   position: relative;
   color: var(--dh-accent-ink);
 }

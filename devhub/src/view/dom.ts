@@ -111,3 +111,10 @@ export function pathOf(path: string): HTMLElement {
 /** A button's words that keep their width while it works. */
 export const busyWords = (words: string): HTMLElement =>
   el("span", { class: "dh-button-glyph" }, el("span", {}, words), el("span", { class: "dh-spinner" }));
+
+/** Opens what a button of the page (of the dialog, while one is over it) opens, from that button, or puts it away. */
+export function openMenu(id: string): void {
+  const over = document.querySelector("dialog[open]") ?? document;
+  const source = [...over.querySelectorAll<HTMLElement>(`[popovertarget="${id}"]`)].find((one) => one.checkVisibility());
+  byId(id).togglePopover({ ...(source && { source }) } as never);
+}

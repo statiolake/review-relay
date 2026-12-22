@@ -76,8 +76,14 @@ export function setUpCode(): void {
   scroller = byId("code");
   track = byId("code-track");
   body = byId("code-body");
+  // Heard before the rows are drawn: asked after, it would lay them out at once.
+  let across = 0;
+  scroller.addEventListener("scroll", () => {
+    if (scroller.scrollLeft === across) return;
+    across = scroller.scrollLeft;
+    body.style.setProperty("--x", `${String(-across)}px`);
+  }, { passive: true });
   rows = new Rows<CodeRow>({ scroller, track, body, sig: rowSig, make: rowOf });
-  scroller.addEventListener("scroll", () => body.style.setProperty("--x", `${String(-scroller.scrollLeft)}px`), { passive: true });
 }
 
 /** Takes the code's face now and whenever it is another: the Editor's font, or its size, was changed. */

@@ -214,8 +214,19 @@ function listenToPerson(): void {
     else if (field.id === "find-field") find(field.value);
   });
   byId("code").addEventListener("scroll", () => keepPlace(), { passive: true });
-  // The Workspace's Agents come and go while the person is elsewhere.
+  // What had the keys when they left the page. A page that is not shown takes
+  // them from it, and the words typed on coming back would be commands.
+  let keyed: HTMLElement | null = null;
+  document.addEventListener("focusin", (event) => {
+    keyed = event.target as HTMLElement;
+  });
+  // A press on nothing that takes keys leaves them with nothing.
+  document.addEventListener("click", () => {
+    keyed = document.activeElement as HTMLElement;
+  });
   addEventListener("focus", () => {
+    if (document.activeElement === document.body && keyed?.isConnected === true) keyed.focus({ preventScroll: true });
+    // The Workspace's Agents come and go while the person is elsewhere.
     if (state.ready) review.agents().catch(said);
   });
   document.addEventListener("visibilitychange", () => {

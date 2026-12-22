@@ -18,7 +18,7 @@ import {
   showMatch,
 } from "./cursor.js";
 import { closeDialog, confirm, openHelp, openSend, send } from "./dialogs.js";
-import { byId } from "./dom.js";
+import { byId, openMenu } from "./dom.js";
 import { markRow, toggleFolder } from "./files.js";
 import { keepLeft, newer, openFile, refresh } from "./go.js";
 import type { Keyed } from "./keys.js";
@@ -147,12 +147,6 @@ export function find(query: string): void {
   }
 }
 
-/** Opens what a button of the page opens, from that button, or puts it away. */
-function popover(id: string): void {
-  const source = [...document.querySelectorAll<HTMLElement>(`[popovertarget="${id}"]`)].find((one) => one.checkVisibility());
-  byId(id).togglePopover({ ...(source && { source }) } as never);
-}
-
 const DOES: Readonly<Partial<Record<string, Does>>> & Readonly<Record<Keyed, Does>> = {
   down: (_, count) => move(count),
   up: (_, count) => move(-count),
@@ -213,7 +207,7 @@ const DOES: Readonly<Partial<Record<string, Does>>> & Readonly<Record<Keyed, Doe
     }),
   comments: () => {
     if (state.width !== "wide" || !commentsFit()) {
-      popover("comments");
+      openMenu("comments");
       return;
     }
     change(() => {
@@ -260,7 +254,7 @@ const DOES: Readonly<Partial<Record<string, Does>>> & Readonly<Record<Keyed, Doe
   },
   toggleList: () => {
     if (!listFits()) {
-      popover("files");
+      openMenu("files");
       return;
     }
     change(() => {
