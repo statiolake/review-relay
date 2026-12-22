@@ -82,7 +82,6 @@ async function shown(
     /** `state.get` refuses with this. */
     unreadable?: string;
     state?: Partial<ReviewState>;
-    links?: boolean;
     /** The Workspace's storage, to open the page again over. */
     stored?: { writing?: Writing | undefined; place?: Kept | undefined };
     /** Where the core finds the comments' lines ("refused": it cannot say). */
@@ -210,12 +209,9 @@ async function shown(
       openEditor: async (path, line) => {
         opened.push({ file: path, line });
       },
-      openLink:
-        options.links === false
-          ? undefined
-          : async (url) => {
-              followed.push(url);
-            },
+      openLink: async (url) => {
+        followed.push(url);
+      },
       pickElement: async () => {
         picks += 1;
         if (options.picked === "refused") throw new Error("There is no web page in front to comment on.");
@@ -304,7 +300,7 @@ describe("the review page", () => {
       scope: { kind: "uncommitted" },
       mode: "review",
       layout: "split",
-      agent: { id: "a1", name: "Claude", link: "devhub:agent/a1" },
+      agent: { id: "a1", name: "Claude" },
       wrap: false,
     });
     expect(hello.writing).toEqual({ drafts: [], summary: "" });
@@ -318,14 +314,6 @@ describe("the review page", () => {
     expect(t.followed).toEqual(["devhub:agent/a1"]);
     await expect(t.ask("openAgent", { id: "" })).rejects.toThrow("id must not be empty");
     expect(t.followed).toHaveLength(1);
-  });
-
-  it("draws the Agent with no link, and follows none, on a DevHub without links.open", async () => {
-    const t = await shown({ links: false });
-    const hello = (await t.ask("hello")) as unknown as Hello;
-    expect(hello.snapshot.agent).toEqual({ id: "a1", name: "Claude", link: null });
-    await expect(t.ask("openAgent", { id: "a1" })).rejects.toThrow("この DevHub は Agent へのリンクを開けません。");
-    expect(t.followed).toEqual([]);
   });
 
   it("reads a file's view in the scope, the whole diff or since viewed", async () => {

@@ -94,15 +94,10 @@ export interface Snapshot {
   readonly agent: AgentShown | null;
 }
 
-/**
- * The Agent the review goes to, as the frame draws it: its name, and with
- * `link` a chip that DevHub follows (`links.open`) as it does its own
- * `devhub:` chips. `link` is `null` on a DevHub without `links.open`.
- */
+/** The Agent the review goes to, drawn as a chip that DevHub follows (`openAgent`). */
 export interface AgentShown {
   readonly id: string;
   readonly name: string;
-  readonly link: string | null;
 }
 
 /** An Agent's `devhub:` link: its id, as DevHub writes it (`formatDevhubLink`). */

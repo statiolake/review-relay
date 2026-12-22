@@ -351,7 +351,7 @@ export class Review {
       const agent = shown.snapshot.agents.find((one) => one.id === id);
       return agent === undefined
         ? shown
-        : { ...shown, snapshot: { ...shown.snapshot, agent: { ...agent, link: shown.snapshot.agent?.link ?? null } } };
+        : { ...shown, snapshot: { ...shown.snapshot, agent } };
     });
   }
 

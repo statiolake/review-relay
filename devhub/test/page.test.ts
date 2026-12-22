@@ -52,7 +52,7 @@ const FIXTURE = {
   located: {} as Record<string, object>,
   drafts: [] as object[],
   place: null as Kept | null,
-  agent: { id: "a1", name: "Agent 1", link: "devhub:agent/a1" } as object | null,
+  agent: { id: "a1", name: "Agent 1" } as object | null,
   others: [] as object[],
   /** The sentence `op` is refused with. */
   refuse: {} as Record<string, string>,
@@ -326,7 +326,7 @@ describe("sending", () => {
   });
 
   it("with Agents and none chosen, asks which over the dialog", async () => {
-    const page = await open(1400, { comments: [comment(1, {})], agent: null, others: [{ id: "a1", name: "Agent 1", link: null }, { id: "a2", name: "Agent 2", link: null }] });
+    const page = await open(1400, { comments: [comment(1, {})], agent: null, others: [{ id: "a1", name: "Agent 1" }, { id: "a2", name: "Agent 2" }] });
     await page.keyboard.press("S");
     await page.keyboard.press("Control+Enter");
     await page.locator("#agents").getByText("Agent 2").click();

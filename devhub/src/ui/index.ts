@@ -60,14 +60,6 @@ const part: PartModule = {
       review.reveal();
       return true;
     });
-    // `devhub:` links followed as DevHub's chips are (`links.open`): a
-    // DevHub before it has none, and the Agent's pill is then not a link.
-    const links = ctx.links as { readonly open?: (url: string) => Promise<void> };
-    const openLink =
-      typeof links.open === "function" ? (url: string) => links.open!(url) : undefined;
-    const agents = ctx.agents as {
-      readonly list?: (workspace: string) => Promise<readonly { id: string; name: string }[]>;
-    };
     ctx.pages.onOpen((page, workspace) => {
       const kept = async <T extends Json>(key: string): Promise<T | undefined> =>
         (await ctx.workspaces.get(workspace.id)).storage.get<T>(key);
@@ -80,13 +72,7 @@ const part: PartModule = {
           machine: <T extends Json | void>(method: string, ...args: Json[]) =>
             machine.call<T>(method, ...args),
           beside: () => ctx.agents.beside(workspace.id),
-          // A DevHub before `agents.list` (found by the call's presence, as
-          // `links.open`): the Agent beside is the only one offered.
-          agents: async () => {
-            if (typeof agents.list === "function") return await agents.list(workspace.id);
-            const beside = await ctx.agents.beside(workspace.id);
-            return beside === undefined ? [] : [beside];
-          },
+          agents: () => ctx.agents.list(workspace.id),
           chosenAgent: async () => {
             const id = await kept<string>(AGENT_KEY);
             if (id !== undefined && typeof id !== "string")
@@ -132,7 +118,7 @@ const part: PartModule = {
               at: { lineNumber: line, column: 1 },
               reveal: true,
             }),
-          openLink,
+          openLink: (url) => ctx.links.open(url),
           pickElement: () => ctx.browser.pickElement(workspace.id),
           showPage: () => ctx.pages.show(workspace.id),
           notify: (level, text) => ctx.ui.notify(level, text),

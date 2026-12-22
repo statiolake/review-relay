@@ -72,12 +72,8 @@ export interface ReviewIo {
   modified(file: string): Promise<boolean>;
   /** The file in the Workspace's Editor at `line`, its tab shown beside the same Agent. */
   openEditor(file: string, line: number): Promise<void>;
-  /**
-   * Follows a `devhub:` link as DevHub's own chips do (`links.open`);
-   * `undefined` on a DevHub that has no such call, where the Agent is drawn
-   * as a pill that is not a link.
-   */
-  readonly openLink: ((url: string) => Promise<void>) | undefined;
+  /** Follows a `devhub:` link as DevHub's own chips do (`links.open`). */
+  openLink(url: string): Promise<void>;
   /**
    * The person picks an element of the page in front of the Workspace's
    * browser in DevHub (`browser.pickElement`); `undefined` when they picked
@@ -435,7 +431,6 @@ export class ReviewPage {
       case "openAgent": {
         const id = text(args.id, "id");
         if (id === "") throw new Error("id must not be empty");
-        if (this.#io.openLink === undefined) throw new Error("この DevHub は Agent へのリンクを開けません。");
         await this.#io.openLink(agentLink(id));
         return null;
       }
@@ -474,14 +469,7 @@ export class ReviewPage {
       layout: this.#layout,
       wrap: this.#wrap,
       agents: this.#agents,
-      agent:
-        this.#agent === undefined
-          ? null
-          : {
-              id: this.#agent.id,
-              name: this.#agent.name,
-              link: this.#io.openLink === undefined ? null : agentLink(this.#agent.id),
-            },
+      agent: this.#agent === undefined ? null : { id: this.#agent.id, name: this.#agent.name },
     };
   }
 

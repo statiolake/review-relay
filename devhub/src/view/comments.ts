@@ -117,7 +117,7 @@ export function recipient(): HTMLElement {
   const { agents, agent } = review.shown.snapshot;
   if (agent === null && agents.length === 0) return el("span", { class: "dh-caption" }, "送り先の Agent がいません。このワークスペースで Agent を起動してください。");
   return el("span", { class: "recipient" },
-    agent !== null && el("button", { class: "dh-place-chip", "data-do": "openAgent", "data-arg": agent.id, disabled: agent.link === null, title: `送り先: ${agent.name}。押すとその Agent を開く` },
+    agent !== null && el("button", { class: "dh-place-chip", "data-do": "openAgent", "data-arg": agent.id, title: `送り先: ${agent.name}。押すとその Agent を開く` },
       icon("hubot", "dh-place-chip-glyph"), el("span", { class: "dh-place-chip-name" }, agent.name)),
     (agents.length > 1 || agent === null) && el("button", { class: "dh-button", "data-kind": "quiet", popovertarget: "agents" }, agent === null ? "送り先を選ぶ" : "変える", icon("chevron-down")));
 }
