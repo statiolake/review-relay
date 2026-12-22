@@ -63,13 +63,20 @@ root sees the same threads and the same marks.
   added, line counts and each file's content id (its git blob id); a
   file's view (every line, its change drawn in place, both line numbers; an
   unchanged file as it is); a snapshot against now; the base a branch is
-  compared with (`base.go`: its open pull request's, asked with `gh`, else
-  the nearest branch in history). Finding it is five walks of history
-  at most, however many branches there are, not one per branch, and it is
-  remembered while `HEAD` and the branches stay as they are; what GitHub
-  said is held for five minutes, or until the review is read again
-  (`reread`). GitHub out of reach is told with the base (`doubt`), never
-  waited on for more than five seconds.
+  compared with (`base.go`: the one chosen for it, kept as
+  `branch.<name>.review-relay-base` in the repository's configuration, else
+  its open pull request's, asked with `gh`, else the branch it was cut
+  from). The branch it was cut from is found from the branch's own reflog
+  and history: the walk goes back over the commits the branch made to the
+  first it did not. The branches and the configuration are read with two
+  commands each time, and what follows from them is remembered while they
+  stay as they are; what GitHub said is held for five minutes, or until the
+  review is read again (`reread`). A server does not wait for GitHub: the
+  base is told as known (`asking`), and its answer is a `state` event. The
+  other bases there are to compare with come along (`others`), and what
+  could not be known is told (`doubt`). What it says to a person is a
+  `Sentence`: a code and its values beside the English, for a front-end in
+  another language.
 - `internal/server`: one loopback HTTP API under `/v1/` for every client
   (below). It serves no page, so every browser `Origin` is refused, as is
   a foreign `Host` (DNS rebinding).
@@ -163,8 +170,9 @@ answers by `id`.
 | Request | |
 | --- | --- |
 | `GET /v1/session` | `{ root, layout, diff, diffArgs }` (the diff the query names; also in `attached`) |
-| `GET /v1/files` | `{ files, reviewed, diff }`: each file `{ path, oldPath?, status, hash, added?, deleted?, untracked?, viewed? }` — `status` a git letter (A M D R C T U), `hash` the new side's blob id (or `deleted`), `added`/`deleted` line counts (absent for a binary file), `untracked` a file git does not know (status A), `viewed` `"viewed"` or `"changed"` (since it was marked) or absent; `reviewed` every mark of the diff, `path → id`, a file's that left the diff too; `diff` `{ args, base }` (`args` as git runs them, `--branch` resolved; `base` `{ name, commit, by, pullRequest?, tied?, doubt? }` for one revision or merge base against the work tree, else null: `by` how it was chosen — `pullRequest` (number `pullRequest`), `nearest` (with `tied` more branches that fit as well), `default` (on the default branch itself) or `name` (the scope's own) — and `doubt` why a pull request's base could not be known or taken), or null in file mode. `&reread=1` finds `--branch`'s base anew, GitHub asked again |
-| `GET /v1/view?path=P[&full=1]` | one file: `{ path, status?, oldPath?, changed, sinceReview?, sinceLines?, binary?, notice?, lines, version }`, each line `{ k, o?, n?, t }` (`k` `" "`, `"+"`, `"-"`; `o`/`n` one-based old and new numbers). A file changed since its mark is drawn against the snapshot (`sinceReview`) unless `full=1`: then the whole diff, with `sinceLines` the new side's lines changed since. `changed` false: a file of no change, as it is. `version` changes whenever the view does |
+| `GET /v1/files` | `{ files, reviewed, diff, operation, listing }`: each file `{ path, oldPath?, status, hash, added?, deleted?, untracked?, viewed? }` — `status` a git letter (A M D R C T U), `hash` the new side's blob id (or `deleted`), `added`/`deleted` line counts (absent for a binary file), `untracked` a file git does not know (status A), `viewed` `"viewed"` or `"changed"` (since it was marked) or absent; `reviewed` every mark of the diff, `path → id`, a file's that left the diff too; `diff` `{ args, base }` (`args` as git runs them, `--branch` resolved; `base` `{ name, commit, by, pullRequest?, tied?, rewritten?, asking?, others?, doubt? }` for one revision or merge base against the work tree, else null: `by` how it was chosen — `choice` (`PUT /v1/base`), `pullRequest` (number `pullRequest`), `nearest` (with `tied` more branches that fit as well), `default` (on the default branch itself) or `name` (the scope's own) — `rewritten` that the base no longer has `commit`, where the branch was cut; `asking` that GitHub is being asked; `others` up to four more bases, `{ name, by, commits, automatic? }`; and `doubt`, a sentence `{ code, values?, text }`, why the base chosen or a pull request's could not be known or taken), or null in file mode; `operation` what git has not finished (`merge`, `rebase`, `cherry-pick`, `revert`, or empty), a conflicted file being `U`; `listing` this answer's name, which is its content's. `&reread=1` finds `--branch`'s base anew, GitHub asked again |
+| `PUT /v1/base` | `{ base }`: the current branch's base from now on, a branch or a revision; empty, the one found |
+| `GET /v1/view?path=P[&full=1][&listing=L]` | one file, the diff's files not listed again when `listing` has it as it still is (`PUT /v1/reviewed` takes `listing` too): `{ path, status?, oldPath?, changed, sinceReview?, sinceLines?, binary?, notice?, lines, version }`, each line `{ k, o?, n?, t }` (`k` `" "`, `"+"`, `"-"`; `o`/`n` one-based old and new numbers). A file changed since its mark is drawn against the snapshot (`sinceReview`) unless `full=1`: then the whole diff, with `sinceLines` the new side's lines changed since. `changed` false: a file of no change, as it is. `version` changes whenever the view does |
 | `PUT /v1/reviewed` | `{ path, hash }` or `{ files: [{ path, hash }, …] }`: mark files viewed with the content seen (`hash` from `/v1/files`; 409 if it moved on since, 400 for a file not in the diff), or clear a mark (`hash: ""`). All or nothing |
 | `DELETE /v1/reviewed` | clear every mark of the diff |
 | `POST /v1/reviewed/import` | `{ marks: { path: id } }`: marks made elsewhere, `id` a git blob of the repository (its content is copied now) or `"-"` / `"deleted"`; `{ imported, skipped: [{ path, error }] }` |
@@ -241,7 +249,11 @@ else.
   composer, the finder and the search, with the viewer's `highlight.js`
   copied in by `scripts/devhub-extension.sh`), which asks the `ui` part
   for everything over the frame's messages (`frame.ts`: the requests, the
-  events, the snapshot) and draws in DevHub's theme and the Editor's font
+  events, the snapshot). What the frame draws is its model's
+  (`devhub/src/page/`, no DOM, bundled as `model.js`): the review as told
+  with what was pressed since laid over it until it is answered, the views
+  read, the drafts, the list's rows and the base's sentences; `page/app.js`
+  only draws it, by keys, so that what does not differ stays. It draws in DevHub's theme and the Editor's font
   (`ui.theme()`, followed live); the messages to the
   Agent are worded by the extension's settings (`review_comment`,
   `review_submitted`, `review_question`) and sent with `agents.send`.

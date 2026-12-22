@@ -765,11 +765,11 @@ func (s *Server) setReviewed(r *http.Request) (int, any, error) {
 		}
 		i := slices.IndexFunc(entries, func(e workspace.Entry) bool { return e.Path == in.Path })
 		if i < 0 {
-			return 0, nil, badRequest(fmt.Errorf("%s is not part of this diff", in.Path))
+			return 0, nil, badRequest(&workspace.Sentence{Code: "notInDiff", Values: []string{in.Path}, Text: in.Path + " is not part of this diff"})
 		}
 		// The snapshot must be what the reviewer saw, not what is there by now.
 		if entries[i].Hash != in.Hash {
-			return 0, nil, httpError{http.StatusConflict, fmt.Errorf("%s changed while marking it reviewed; look at it again", in.Path)}
+			return 0, nil, httpError{http.StatusConflict, &workspace.Sentence{Code: "movedOn", Values: []string{in.Path}, Text: in.Path + " changed while marking it reviewed; look at it again"}}
 		}
 		content, err := d.NewContent(entries[i])
 		if err != nil {

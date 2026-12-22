@@ -172,7 +172,7 @@ describe("the machine part", () => {
     const fromCommit = await part.call<FilesAnswer>("files", { kind: "revision", revision: "HEAD~1" });
     expect(fromCommit.diff.args).toEqual(["HEAD~1"]);
     await expect(part.call("files", { kind: "revision", revision: "nowhere" })).rejects.toThrow(
-      'there is no branch, tag or commit "nowhere"',
+      '「nowhere」というブランチ、タグ、コミットはありません。',
     );
     const mergeBase = await part.call<FilesAnswer>("files", {
       kind: "revision",
@@ -303,15 +303,36 @@ describe("the machine part", () => {
     git(linked, "add", "z.txt");
     await expect.poll(() => part.told.length, { timeout: 10_000 }).toBe(2);
     git(linked, "commit", "-qm", "z");
-    // `main` moved by the main checkout: a ref of the common directory.
-    writeFileSync(join(main, "a.txt"), "changed in main\n");
-    git(main, "commit", "-qam", "main moves");
-    git(main, "branch", "-f", "main", "topic");
+    await expect.poll(() => paths((part.told.at(-1) as { files: FilesAnswer }).files), { timeout: 10_000 }).toEqual(["A z.txt"]);
+    // `main` moved from the main checkout, taking it in: a ref of the common directory.
+    git(main, "update-ref", "refs/heads/main", "side");
     await expect
       .poll(() => paths((part.told.at(-1) as { files: FilesAnswer }).files), {
         timeout: 10_000,
       })
-      .toEqual(["M a.txt", "A z.txt"]);
+      .toEqual([]);
+  });
+
+  it("chooses the branch's base, reads it anew, and has a file of the listing drawn as listed", async () => {
+    const folder = repository();
+    git(folder, "branch", "older");
+    writeFileSync(join(folder, "z.txt"), "z\n");
+    git(folder, "add", "z.txt");
+    git(folder, "commit", "-qm", "z");
+    const part = start(folder);
+    await part.call("follow", BRANCH);
+    const told = () => (part.told.at(-1) as { files: FilesAnswer }).files;
+    await part.call("chooseBase", "older");
+    expect(told().diff.base).toMatchObject({ name: "older", by: "choice" });
+    const { listing, files } = told();
+    const view = await part.call<ViewAnswer>("view", BRANCH, files[0]!.path, true, listing);
+    expect(view).toMatchObject({ changed: true, hash: files[0]!.hash });
+    const count = part.told.length;
+    await part.call("reread", BRANCH);
+    expect(part.told).toHaveLength(count + 1);
+    await part.call("chooseBase", "");
+    expect(told().diff.base?.by).not.toBe("choice");
+    await expect(part.call("chooseBase", "nowhere")).rejects.toThrow("「nowhere」というブランチ");
   });
 
   it("tells the ui part the core's refusal of a followed scope", async () => {

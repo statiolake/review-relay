@@ -100,6 +100,18 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
 #base { overflow: hidden; text-overflow: ellipsis; }
 #base-how, #revision-error { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 #base-how { color: var(--fg-2); }
+#base-notes p, #operation { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+#base-notes p { color: var(--fg-3); }
+#operation { color: var(--pending); }
+#base-notes:empty, #base-others:empty { display: none; }
+/* The other bases, one press each. */
+#base-others { display: grid; gap: 2px; }
+.other-base { display: flex; gap: 8px; min-width: 0; height: 24px; padding: 0 6px; font-size: 12px; justify-content: flex-start; }
+.other-base .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.other-base .why { color: var(--fg-3); flex: none; margin-left: auto; }
+/* What was pressed and is not answered yet. */
+.busy, [aria-disabled=true] { opacity: 0.6; }
+#content.waiting { opacity: 0.6; }
 #revision-error { color: var(--danger); }
 
 /* ---- File tree ---- */
@@ -145,7 +157,8 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
 #content { flex: 1; font: var(--mono-size)/var(--mono-line) var(--mono); font-variant-ligatures: none; tab-size: 4; }
 .notice { margin: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--fg-2); font: 13px var(--ui); }
 .code { padding-bottom: 40vh; }
-.row { display: grid; position: relative; }
+/* A row off the screen is not laid out: a long file is as light as a short one. */
+.row { display: grid; position: relative; content-visibility: auto; contain-intrinsic-block-size: auto var(--mono-line); }
 .plain .row { grid-template-columns: var(--num-w) minmax(0, 1fr); }
 .inline .row { grid-template-columns: var(--num-w) var(--num-w) 20px minmax(0, 1fr); }
 .split .row { grid-template-columns: var(--num-w) minmax(0, 1fr) var(--num-w) minmax(0, 1fr); }
@@ -180,6 +193,8 @@ main { flex: 1 0 0; min-width: min(360px, 50vw); display: flex; flex-direction: 
 .thread-head { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); font-size: 12px; color: var(--fg-3); background: var(--bg-alt); }
 .thread.collapsed { background: var(--bg-alt); }
 .thread.collapsed .thread-head { border-bottom: 0; padding-top: 3px; padding-bottom: 3px; }
+.thread.draft .state, .thread-item.draft .dot, .thread-item.sending .dot { color: var(--pending); }
+.edit-draft { margin-top: 6px; color: var(--pending); }
 .thread.collapsed .thread-head:hover { color: var(--fg-2); }
 .thread-head .preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .state { font-weight: 600; white-space: nowrap; }

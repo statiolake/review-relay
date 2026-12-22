@@ -6,6 +6,7 @@
 // channel), or the browser `CHROME` names.
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { build } from "esbuild";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -25,7 +26,11 @@ function lines(count: number, added: number[]) {
 }
 
 const FIXTURE = {
+  /** How long the part takes to answer (ms); what a request changed is told just before. */
+  answerAfter: 0,
   files: {
+    operation: "",
+    listing: "l1",
     files: [
       { path: "src/a.ts", status: "M", hash: "a", added: 1, deleted: 0 },
       { path: "src/b.ts", status: "M", hash: "b", added: 1, deleted: 0 },
@@ -34,8 +39,8 @@ const FIXTURE = {
     diff: { args: ["main..."], base: { name: "main", commit: "0123456789abcdef", by: "nearest" } as Record<string, unknown> },
   },
   views: {
-    "src/a.ts": { path: "src/a.ts", status: "M", changed: true, lines: lines(30, [3]), version: "a1" },
-    "src/b.ts": { path: "src/b.ts", status: "M", changed: true, lines: lines(30, [5]), version: "b1" },
+    "src/a.ts": { path: "src/a.ts", status: "M", changed: true, hash: "a", lines: lines(30, [3]), version: "a1" },
+    "src/b.ts": { path: "src/b.ts", status: "M", changed: true, hash: "b", lines: lines(30, [5]), version: "b1" },
   },
   comments: [
     { id: 1, path: "src/a.ts", side: "new", start: 3, end: 3, quote: "added 3", body: "名前を変える", kind: "comment", state: "pending" },
@@ -49,6 +54,8 @@ const FIXTURE = {
   helloRefusals: 0,
   /** The element the part keeps as picked when the page loads (the snapshot's `picked`). */
   picked: null as unknown,
+  /** What the part kept of a frame before this one. */
+  drafts: [] as unknown[],
   theme: {
     kind: "light",
     roles: { added: "#1a7f37", removed: "#cf222e", changed: "#9a6700", warning: "#9a6700", error: "#cf222e", info: "#0969da", accent: "#0969da" },
@@ -80,12 +87,14 @@ function fakeDevhub(fixture: Fixture) {
   let helloRefusals = fixture.helloRefusals;
   let nextId = 10;
   let scope: Record<string, unknown> = { kind: "branch" };
+  const toggles: Record<string, unknown> = { list: "tree", sinceViewed: false, onlyUnviewed: false, mode: "review", layout: "split" };
+  let viewed: Record<string, string> = {};
+  const files = () => ({ ...fixture.files, files: fixture.files.files.map((one) => (viewed[one.path] ? { ...one, viewed: "viewed" } : one)) });
   let recent: unknown[] = [];
   const snapshot = () => ({
-    root: "/work", scope, recent, list: "tree", sinceViewed: false, onlyUnviewed: false,
-    mode: "review", comments, elements, picked: kept, summary: "", layout: "split", agents, agent,
+    root: "/work", scope, recent, ...toggles, comments, elements, picked: kept, summary: "", drafts: fixture.drafts, agents, agent,
   });
-  const tell = (message: unknown) => setTimeout(() => { for (const fn of listeners) fn(message); });
+  const tell = (message: unknown) => setTimeout(() => { for (const fn of listeners) fn(message); }, fixture.answerAfter);
   // DevHub's frame script says over the frame what the page leaves
   // unhandled: an error event or a rejection no listener `preventDefault`ed,
   // once every listener has had it.
@@ -117,7 +126,7 @@ function fakeDevhub(fixture: Fixture) {
             refusal = "storage.json cannot be read";
             break;
           }
-          value = { snapshot: snapshot(), files: fixture.files, error: null, theme: fixture.theme };
+          value = { snapshot: snapshot(), files: files(), error: null, theme: fixture.theme };
           break;
         case "chooseAgent": {
           const chosen = agents.find((one) => one.id === message.args.id);
@@ -129,11 +138,25 @@ function fakeDevhub(fixture: Fixture) {
           value = (fixture.views as Record<string, unknown>)[message.args.path as string];
           break;
         case "comment": {
-          const { path, start, end, body, kind } = message.args;
-          comments = [...comments, { id: nextId++, path, side: "new", start, end, quote: "", body, kind, state: "pending" }];
+          if (refusal !== null) break;
+          comments = [...comments, { ...message.args, id: nextId++, state: "pending" }];
           tell({ type: "snapshot", snapshot: snapshot() });
           break;
         }
+        case "set":
+          if (refusal !== null) break;
+          toggles[message.args.name as string] = message.args.value;
+          tell({ type: "snapshot", snapshot: snapshot() });
+          break;
+        case "mark":
+          if (refusal !== null) break;
+          for (const { path, hash } of message.args.files as { path: string; hash: string }[]) viewed = { ...viewed, [path]: hash };
+          tell({ type: "files", scope, files: files(), error: null });
+          break;
+        case "delete":
+          comments = comments.filter((one) => one.id !== message.args.id);
+          tell({ type: "snapshot", snapshot: snapshot() });
+          break;
         case "pickElement":
           value = picked;
           if (picked !== null) {
@@ -160,6 +183,7 @@ function fakeDevhub(fixture: Fixture) {
           scope = { kind: "revision", revision: message.args.revision };
           recent = [message.args.revision];
           tell({ type: "snapshot", snapshot: snapshot() });
+          tell({ type: "files", scope, files: files(), error: null });
           break;
         case "submit":
           value = agent?.name ?? null;
@@ -179,8 +203,22 @@ function fakeDevhub(fixture: Fixture) {
 }
 
 let browser: Browser;
+/** The page's model (src/page/), bundled as it is packed. */
+let model: string;
+
+/** A file of the page, as the extension has it packed. */
+async function served(path: string): Promise<{ body: string | Buffer; contentType: string }> {
+  if (path === "model.js") return { body: model, contentType: "text/javascript" };
+  const file = path.startsWith("highlight/") ? join(HIGHLIGHT, path.slice("highlight/".length)) : join(PAGE, path);
+  return { body: await readFile(file), contentType: TYPES[extname(file)] ?? "application/octet-stream" };
+}
 
 beforeAll(async () => {
+  const bundled = await build({
+    entryPoints: [join(import.meta.dirname, "..", "src", "page", "index.ts")],
+    bundle: true, write: false, format: "iife", globalName: "ReviewModel", target: "es2022",
+  });
+  model = bundled.outputFiles[0]!.text;
   const executablePath = process.env.CHROME;
   browser = await chromium.launch(executablePath ? { executablePath } : { channel: "chrome" });
 });
@@ -200,8 +238,7 @@ async function open(
   (page as unknown as { errors: string[] }).errors = errors;
   await page.route(`${ORIGIN}/**`, async (route) => {
     const path = new URL(route.request().url()).pathname.slice(1);
-    const file = path.startsWith("highlight/") ? join(HIGHLIGHT, path.slice("highlight/".length)) : join(PAGE, path);
-    await route.fulfill({ body: await readFile(file), contentType: TYPES[extname(file)] ?? "application/octet-stream" });
+    await route.fulfill(await served(path));
   });
   await page.addInitScript(fakeDevhub, fixture);
   await page.goto(`${ORIGIN}/index.html`);
@@ -266,8 +303,7 @@ describe("the base of the diff", () => {
         });
         return;
       }
-      const file = path.startsWith("highlight/") ? join(HIGHLIGHT, path.slice("highlight/".length)) : join(PAGE, path);
-      await route.fulfill({ body: await readFile(file), contentType: TYPES[extname(file)] ?? "application/octet-stream" });
+      await route.fulfill(await served(path));
     });
     await outer.addInitScript(fakeDevhub, FIXTURE);
     await outer.goto(`${ORIGIN}/devhub.html`);
@@ -300,12 +336,13 @@ describe("the base of the diff", () => {
     const page = await open(WIDE);
     const how = page.locator("#base-how");
     expect(await page.locator("#base").textContent()).toBe("基準 main (0123456)");
-    expect(await how.textContent()).toBe("いちばん近い親ブランチ");
+    expect(await how.textContent()).toBe("分かれた元のブランチ");
     const say = (base: Record<string, unknown>) =>
       page.evaluate(
         ([files, one]) =>
           (window as unknown as { __tell: (m: unknown) => void }).__tell({
             type: "files",
+            scope: { kind: "branch" },
             files: { ...(files as object), diff: { args: [], base: { name: "x", commit: "0123456789", ...(one as object) } } },
             error: null,
           }),
@@ -313,16 +350,175 @@ describe("the base of the diff", () => {
       );
     for (const [base, text] of [
       [{ by: "pullRequest", pullRequest: 12 }, "PR #12 のベース"],
-      [{ by: "nearest", tied: 3 }, "いちばん近い親ブランチ (ほか 3 本も同じ近さ)"],
-      [{ by: "nearest", doubt: "gh is not installed" }, "いちばん近い親ブランチ。PR のベースは確かめられていません"],
+      [{ by: "nearest", tied: 3 }, "分かれた元のブランチ (ほか 3 本も同じ近さ)"],
+      [{ by: "choice" }, "このブランチの基準に選んだもの"],
       [{ by: "default" }, "既定のブランチ"],
     ] as const) {
       await say(base);
       await expect.poll(() => how.textContent()).toBe(text);
     }
-    expect(await how.getAttribute("title")).toContain("「指定」");
+    await say({
+      by: "nearest", rewritten: true, asking: true, doubt: { code: "noGh", text: "gh is not installed" },
+      others: [{ name: "develop", by: "default", commits: 4 }],
+    });
+    const notes = page.locator("#base-notes p");
+    await expect.poll(() => notes.allTextContents()).toEqual([
+      "x は分かれたあとに書き換えられています。分かれたときのコミットと比べています。",
+      "gh が見つからないので、PR のベースを確かめられません。",
+      "GitHub に PR のベースを確かめています…",
+    ]);
+    const other = page.locator("#base-others button");
+    expect(await other.textContent()).toBe("develop既定のブランチ · 4 コミット");
+    await other.click();
+    expect((await requests(page)).filter((one) => one.op === "chooseBase")).toEqual([{ op: "chooseBase", args: { base: "develop" } }]);
     await say({ by: "name" });
     await expect.poll(() => how.isHidden()).toBe(true);
+    await noErrors(page);
+    await page.close();
+  });
+});
+
+describe("a press", () => {
+  const SLOW: Fixture = { ...FIXTURE, answerAfter: 400 };
+  const refuse = (page: Page, sentence: string) =>
+    page.evaluate((one) => (window as unknown as { __refuse: (s: string) => void }).__refuse(one), sentence);
+  const ops = async (page: Page, op: string) => (await requests(page)).filter((one) => one.op === op);
+  /** What `read` sees once the press's own task is done, long before the part answers. */
+  const pressed = (page: Page, selector: string, read: string) =>
+    page.evaluate(([one, code]) => {
+      document.querySelector<HTMLElement>(one!)!.click();
+      return new Function(`return ${code!}`)() as unknown;
+    }, [selector, read]);
+
+  it("shows at once what it does, before the part answers", async () => {
+    const page = await open(WIDE, SLOW);
+    expect(await pressed(page, '#tree [data-path="src/b.ts"] input', "document.querySelector('#progress-text').textContent")).toBe("1 / 2 確認済み");
+    expect(await pressed(page, '#list-toggle [data-list="paths"]', "document.querySelectorAll('#tree .dir').length")).toBe(0);
+    expect(await pressed(page, "#only-unviewed", "document.querySelectorAll('#tree .file').length")).toBe(1);
+    expect(await pressed(page, '#layout-toggle [data-layout="inline"]', "document.querySelectorAll('#content .inline').length")).toBe(1);
+    await page.waitForTimeout(600);
+    expect(await page.locator("#progress-text").textContent()).toBe("1 / 2 確認済み");
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("refused is taken back, and said", async () => {
+    const page = await open(WIDE, SLOW);
+    await refuse(page, "見ているあいだに変わりました。");
+    expect(await pressed(page, '#tree [data-path="src/b.ts"] input', "document.querySelector('#progress-text').textContent")).toBe("1 / 2 確認済み");
+    await page.locator("#error").waitFor();
+    expect(await page.locator("#error-text").textContent()).toBe("見ているあいだに変わりました。");
+    expect(await page.locator("#progress-text").textContent()).toBe("0 / 2 確認済み");
+    expect(await page.locator('#tree [data-path="src/b.ts"] input').isChecked()).toBe(false);
+    await page.close();
+  });
+
+  it("changes only what differs: the other rows, their focus and the code's scroll stay", async () => {
+    const page = await open({ width: 1400, height: 300 });
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.row = document.querySelector('#tree [data-path="src/a.ts"]');
+      w.line = document.querySelector('#content .row[data-line="20"]');
+      document.querySelector("#content")!.scrollTop = 120;
+      (w.row as HTMLElement).focus();
+    });
+    await page.keyboard.press(" ");
+    await page.locator('#tree [data-path="src/a.ts"].reviewed').waitFor();
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      return [
+        w.row === document.querySelector('#tree [data-path="src/a.ts"]'), w.row === document.activeElement,
+        w.line === document.querySelector('#content .row[data-line="20"]'), document.querySelector("#content")!.scrollTop,
+      ];
+    })).toEqual([true, true, true, 120]);
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("twice adds a comment and sends the review once", async () => {
+    const page = await open(WIDE, SLOW);
+    await page.locator('#content .num.new[data-line="4"]').click();
+    await page.keyboard.type("一度だけ");
+    await page.evaluate(() => {
+      const add = document.querySelector<HTMLElement>("#content .composer .primary")!;
+      add.click();
+      add.click();
+      const send = document.querySelector<HTMLElement>("#submit-review")!;
+      send.click();
+      send.click();
+    });
+    expect(await page.locator("#submit-review").textContent()).toBe("送っています…");
+    expect(await page.locator("#content .thread.sending", { hasText: "一度だけ" }).count()).toBe(1);
+    await page.waitForTimeout(600);
+    expect((await ops(page, "comment")).map((one) => one.args)).toEqual([
+      { path: "src/a.ts", side: "new", start: 5, end: 5, quote: " line 5", body: "一度だけ", kind: "comment" },
+    ]);
+    expect(await ops(page, "submit")).toHaveLength(1);
+    await noErrors(page);
+    await page.close();
+  });
+});
+
+describe("words being written", () => {
+  const text = (page: Page) => page.locator("#content .composer textarea");
+  const line = (page: Page, n: number) => page.locator(`#content .num.new[data-line="${n - 1}"]`);
+
+  it("stay at their lines when another line, Esc or another file is pressed, and are gone on with there", async () => {
+    const page = await open(WIDE);
+    await line(page, 5).click();
+    await page.keyboard.type("五行目");
+    await line(page, 6).click();
+    expect(await text(page).inputValue()).toBe("");
+    expect(await page.locator("#content .thread.draft .preview").allTextContents()).toEqual(["五行目"]);
+    await page.keyboard.type("六行目");
+    await page.keyboard.press("Escape");
+    expect(await page.locator("#content .thread.draft .preview").allTextContents()).toEqual(["五行目", "六行目"]);
+    await page.locator('#tree [data-path="src/b.ts"]').click();
+    await page.locator("#crumb-name", { hasText: "b.ts" }).waitFor();
+    await page.locator("#threads .thread-item.draft", { hasText: "五行目" }).click();
+    await text(page).waitFor();
+    expect(await text(page).inputValue()).toBe("五行目");
+    expect(await page.locator("#crumb-name").textContent()).toBe("a.ts");
+    await page.locator("#content .composer button", { hasText: "やめる" }).click();
+    expect(await page.locator("#content .thread.draft .preview").allTextContents()).toEqual(["六行目"]);
+    await expect.poll(async () => (await requests(page)).filter((one) => one.op === "draft").at(-1)?.args.draft).toMatchObject({ text: "" });
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("are back at their lines when the part refuses them", async () => {
+    const page = await open(WIDE);
+    await line(page, 5).click();
+    await page.keyboard.type("送れない");
+    await page.evaluate(() => (window as unknown as { __refuse: (s: string) => void }).__refuse("送れません。"));
+    // The draft being kept is not what is refused.
+    await page.evaluate(() => document.querySelector<HTMLElement>("#content .composer .primary")!.click());
+    await page.locator("#error").waitFor();
+    expect(await page.locator("#content .thread.draft .preview").allTextContents()).toEqual(["送れない"]);
+    expect(await page.locator("#content .thread", { hasText: "送れない" }).count()).toBe(1);
+    await page.close();
+  });
+
+  it("are there in a page drawn anew", async () => {
+    const place = { kind: "lines", path: "src/a.ts", side: "new", start: 5, end: 6, ask: "comment" };
+    const page = await open(WIDE, { ...FIXTURE, drafts: [{ place, text: "前の画面で" }] });
+    await page.locator("#content .thread.draft .thread-head").click();
+    expect(await text(page).inputValue()).toBe("前の画面で");
+    await noErrors(page);
+    await page.close();
+  });
+
+  it("over a comment stay as its draft", async () => {
+    const page = await open(WIDE);
+    const comment = page.locator('#content .thread[data-root="1"] .comment');
+    await comment.hover();
+    await comment.locator('[data-action="edit"]').click();
+    await text(page).fill("名前を短くする");
+    await page.keyboard.press("Escape");
+    expect(await comment.locator(".body").textContent()).toBe("名前を変える");
+    await comment.locator(".edit-draft").click();
+    expect(await text(page).inputValue()).toBe("名前を短くする");
     await noErrors(page);
     await page.close();
   });
@@ -609,7 +805,7 @@ describe("the Agent the review goes to", () => {
     await page.locator("#comments-button").click();
     expect(await page.locator("#comments-pop .pop-head .pill").innerText()).toBe("Claude 1");
     await page.evaluate(() => (window as unknown as { __setAgent: (a: null) => void }).__setAgent(null));
-    await page.locator("#comments-pop .pill.missing", { hasText: "送り先の Agent がいません" }).waitFor();
+    await page.locator("#comments-pop .pill.missing", { hasText: "Agent がいません" }).waitFor();
     expect(await page.locator("#comments-pop .pop-head .label").count()).toBe(0);
     await noErrors(page);
     await page.close();

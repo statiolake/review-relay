@@ -61,6 +61,9 @@ function file(path: string, over: Partial<ReviewFile> = {}): ReviewFile {
   return { path, status: "M", hash: `h-${path}`, added: 1, deleted: 1, ...over };
 }
 
+/** What a comment on a line of `a.ts` quotes. */
+const QUOTE = { 1: " a", 2: "+B", 3: " c" };
+
 const A_VIEW: ViewAnswer = {
   path: "a.ts",
   status: "M",
@@ -75,7 +78,7 @@ const A_VIEW: ViewAnswer = {
 };
 
 function filesOf(...files: ReviewFile[]): FilesAnswer {
-  return { files, reviewed: {}, diff: { args: ["HEAD"], base: { name: "HEAD", commit: "abcdef0123", by: "name" } } };
+  return { files, reviewed: {}, operation: "", listing: "l1", diff: { args: ["HEAD"], base: { name: "HEAD", commit: "abcdef0123", by: "name" } } };
 }
 
 type Told = { type: string } & Record<string, unknown>;
@@ -95,6 +98,8 @@ async function shown(
     unreadable?: string;
     state?: Partial<ReviewState>;
     links?: boolean;
+    /** A message reaches the Agent once this is done. */
+    sending?: Promise<void>;
     picked?: typeof ELEMENT | "nothing" | "refused";
   } = {},
 ) {
@@ -152,6 +157,9 @@ async function shown(
         // As the machine part does: the scope read now, and told.
         review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
         return undefined;
+      case "reread":
+        review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
+        return undefined;
       case "files":
         if ((args[0] as { revision?: string }).revision === "nowhere")
           throw new Error('there is no branch, tag or commit "nowhere"');
@@ -180,6 +188,7 @@ async function shown(
         chosen = id;
       },
       send: async (agent, text) => {
+        await options.sending;
         sent.push({ agent, text });
       },
       texts: () => TEXTS,
@@ -218,7 +227,7 @@ async function shown(
   const ask = async (op: string, args: Record<string, Json> = {}): Promise<Json> => {
     const id = nextId++;
     frameListener!({ type: "request", id, op, args });
-    for (let tries = 0; tries < 100; tries += 1) {
+    for (let tries = 0; tries < 1000; tries += 1) {
       const answer = posts.find((one) => one.type === "response" && one.id === id);
       if (answer !== undefined) {
         if ("error" in answer) throw new Error(answer.error as string);
@@ -312,17 +321,18 @@ describe("the review page", () => {
 
   it("reads a file's view in the scope, the whole diff or since viewed", async () => {
     const t = await shown();
-    await t.ask("view", { path: "a.ts", full: false });
-    await t.ask("view", { path: "a.ts", full: true });
+    const scope = { kind: "uncommitted" };
+    await t.ask("view", { scope, path: "a.ts", full: false, listing: "l1" });
+    await t.ask("view", { scope, path: "a.ts", full: true });
     expect(t.calls.filter((c) => c.method === "view").map((c) => c.args)).toEqual([
-      [{ kind: "uncommitted" }, "a.ts", false],
-      [{ kind: "uncommitted" }, "a.ts", true],
+      [{ kind: "uncommitted" }, "a.ts", false, "l1"],
+      [{ kind: "uncommitted" }, "a.ts", true, null],
     ]);
   });
 
   it("adds a range comment to the review in review mode, pending and not sent, quoting its lines", async () => {
     const t = await shown();
-    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 2, body: "直す", kind: "comment", full: true })).toBeNull();
+    expect(await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 2, quote: " a\n-b\n+B", body: "直す", kind: "comment" })).toBeNull();
     expect(t.sent).toEqual([]);
     expect(t.state().comments).toEqual([
       { id: 1, path: "a.ts", side: "new", start: 1, end: 2, quote: " a\n-b\n+B", body: "直す", kind: "comment", state: "pending" },
@@ -333,9 +343,9 @@ describe("the review page", () => {
 
   it("sends a single comment at once in single mode, and a question whatever the mode", async () => {
     const t = await shown({ state: { mode: "single" } });
-    expect(await t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "ここ", kind: "comment" })).toBe("Claude");
+    expect(await t.ask("comment", { path: "a.ts", side: "new", start: 3, end: 3, quote: QUOTE[3], body: "ここ", kind: "comment" })).toBe("Claude");
     const q = await shown();
-    expect(await q.ask("comment", { path: "a.ts", start: 2, end: 2, body: "なぜ?", kind: "question" })).toBe("Claude");
+    expect(await q.ask("comment", { path: "a.ts", side: "new", start: 2, end: 2, quote: QUOTE[2], body: "なぜ?", kind: "question" })).toBe("Claude");
     expect(t.sent[0]!.text).toContain("C (/work):\n- a.ts:3");
     expect(q.sent[0]!.text).toContain("Q (/work):\n- a.ts:2");
     expect(q.state().comments[0]).toMatchObject({ kind: "question", state: "sent" });
@@ -343,7 +353,7 @@ describe("the review page", () => {
 
   it("refuses to send with no Agent in the Workspace, says to start one, and keeps nothing", async () => {
     const t = await shown({ agent: false, state: { mode: "single" } });
-    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).rejects.toThrow(NO_AGENT);
+    await expect(t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "x", kind: "comment" })).rejects.toThrow(NO_AGENT);
     expect(NO_AGENT).toBe("このワークスペースに Agent がいません。Agent を起動してください。");
     expect(t.state().comments).toEqual([]);
     expect(t.failures).toEqual([`comment: ${NO_AGENT}`]);
@@ -362,7 +372,7 @@ describe("the review page", () => {
     expect(t.chosen()).toBe("a2");
     await t.settle();
     expect(t.last("snapshot")).toMatchObject({ snapshot: { agent: { id: "a2", name: "Codex" } } });
-    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).toBe("Codex");
+    expect(await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "x", kind: "comment" })).toBe("Codex");
     expect(t.sent.map((one) => one.agent)).toEqual(["a2"]);
     await expect(t.ask("chooseAgent", { id: "gone" })).rejects.toThrow("その Agent はもうこのワークスペースにいません。");
     expect(t.chosen()).toBe("a2");
@@ -372,7 +382,7 @@ describe("the review page", () => {
     const t = await shown({ agents: [{ id: "a1", name: "Claude" }], chosen: "gone", state: { mode: "single" } });
     const hello = (await t.ask("hello")) as unknown as Hello;
     expect(hello.snapshot.agent).toMatchObject({ id: "a1" });
-    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).toBe("Claude");
+    expect(await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "x", kind: "comment" })).toBe("Claude");
   });
 
   it("asks the person to choose when the Workspace has Agents and none is beside or chosen", async () => {
@@ -386,27 +396,27 @@ describe("the review page", () => {
     });
     const hello = (await t.ask("hello")) as unknown as Hello;
     expect(hello.snapshot.agent).toBeNull();
-    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "x", kind: "comment" })).rejects.toThrow(CHOOSE_AGENT);
+    await expect(t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "x", kind: "comment" })).rejects.toThrow(CHOOSE_AGENT);
     expect(t.sent).toEqual([]);
   });
 
   it("never writes over a review changed elsewhere since it was read: refuses, reads it again and keeps it", async () => {
     const t = await shown();
-    await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" });
+    await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "一", kind: "comment" });
     const elsewhere: ReviewState = {
       ...t.state(),
       nextId: 9,
       comments: [{ ...t.state().comments[0]!, id: 8, body: "よそ" }],
     };
     t.setState(elsewhere);
-    await expect(t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "二", kind: "comment" })).rejects.toThrow(
+    await expect(t.ask("comment", { path: "a.ts", side: "new", start: 3, end: 3, quote: QUOTE[3], body: "二", kind: "comment" })).rejects.toThrow(
       CHANGED_ELSEWHERE,
     );
     expect(t.state()).toEqual(elsewhere);
     await t.settle();
     expect(t.last("snapshot")).toMatchObject({ snapshot: { comments: [{ id: 8, body: "よそ" }] } });
     // Read again, the next change goes on it.
-    await t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "二", kind: "comment" });
+    await t.ask("comment", { path: "a.ts", side: "new", start: 3, end: 3, quote: QUOTE[3], body: "二", kind: "comment" });
     expect(t.state().comments.map((one) => one.body)).toEqual(["よそ", "二"]);
   });
 
@@ -421,30 +431,30 @@ describe("the review page", () => {
     expect(hello.snapshot.scope).toEqual({ kind: "uncommitted" });
   });
 
-  it("refuses an empty comment and lines not in the view", async () => {
+  it("refuses an empty comment and one on no lines", async () => {
     const t = await shown();
-    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 1, body: " ", kind: "comment" })).rejects.toThrow("何も書かれていません");
-    await expect(t.ask("comment", { path: "a.ts", start: 1, end: 9, body: "x", kind: "comment" })).rejects.toThrow("差分にありません");
+    await expect(t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: " ", kind: "comment" })).rejects.toThrow("何も書かれていません");
+    await expect(t.ask("comment", { path: "a.ts", side: "new", start: 3, end: 1, quote: "", body: "x" })).rejects.toThrow("end must be an integer of at least 3");
   });
 
   it("submits the pending comments with the overall comment as one message, and clears the overall comment", async () => {
     const t = await shown();
-    await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" });
-    await t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "二", kind: "comment" });
-    await t.ask("summary", { text: "全体" });
-    expect(await t.ask("submit")).toBe("Claude");
+    await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "一", kind: "comment" });
+    await t.ask("comment", { path: "a.ts", side: "new", start: 3, end: 3, quote: QUOTE[3], body: "二", kind: "comment" });
+    await t.ask("summary", { text: "全" });
+    expect(await t.ask("submit", { summary: "全体" })).toBe("Claude");
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]!.text).toMatch(/^R \(\/work, 2\):\n全体\n\n- a\.ts:1[\s\S]*一[\s\S]*- a\.ts:3[\s\S]*二/u);
     expect(t.state().comments.map((c) => c.state)).toEqual(["sent", "sent"]);
     expect(((await t.ask("hello")) as unknown as Hello).snapshot.summary).toBe("");
-    await expect(t.ask("submit")).rejects.toThrow("送るコメントがありません");
+    await expect(t.ask("submit", { summary: "" })).rejects.toThrow("送るコメントがありません");
   });
 
   it("takes the frame's changes one at a time, each on the state the last one left", async () => {
     const t = await shown();
     await Promise.all([
-      t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" }),
-      t.ask("comment", { path: "a.ts", start: 3, end: 3, body: "二", kind: "comment" }),
+      t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "一", kind: "comment" }),
+      t.ask("comment", { path: "a.ts", side: "new", start: 3, end: 3, quote: QUOTE[3], body: "二", kind: "comment" }),
       t.ask("set", { name: "mode", value: "single" }),
     ]);
     expect(t.state().comments.map((c) => [c.id, c.body])).toEqual([[1, "一"], [2, "二"]]);
@@ -473,10 +483,11 @@ describe("the review page", () => {
 
   it("marks files viewed and clears the marks in the scope", async () => {
     const t = await shown();
-    await t.ask("mark", { files: [{ path: "a.ts", hash: "h-a.ts" }] });
-    await t.ask("clearMarks");
+    const scope = { kind: "uncommitted" };
+    await t.ask("mark", { scope, files: [{ path: "a.ts", hash: "h-a.ts" }], listing: "l1" });
+    await t.ask("clearMarks", { scope });
     expect(t.calls.filter((c) => c.method === "mark" || c.method === "clearMarks").map((c) => [c.method, ...c.args])).toEqual([
-      ["mark", { kind: "uncommitted" }, [{ path: "a.ts", hash: "h-a.ts" }]],
+      ["mark", { kind: "uncommitted" }, [{ path: "a.ts", hash: "h-a.ts" }], "l1"],
       ["clearMarks", { kind: "uncommitted" }],
     ]);
   });
@@ -518,17 +529,57 @@ describe("the review page", () => {
   it("has the branch's base found anew when the person reads the review again", async () => {
     const t = await shown();
     await t.ask("reread");
-    expect(t.calls.filter((c) => c.method === "files").at(-1)?.args).toEqual([t.state().scope, true]);
+    expect(t.calls.filter((c) => c.method === "reread").map((c) => c.args)).toEqual([[t.state().scope]]);
   });
 
   it("tells a refusal of the core's, and ignores a change told for another scope", async () => {
     const t = await shown();
     t.review.changed({ workspace: "w1", scope: { kind: "uncommitted" }, error: "bad revision" });
-    expect(t.last("files")).toEqual({ type: "files", files: null, error: "bad revision" });
+    expect(t.last("files")).toEqual({ type: "files", scope: { kind: "uncommitted" }, files: null, error: "bad revision" });
     t.review.changed({ workspace: "w1", scope: { kind: "branch" }, files: filesOf(file("z.ts")) });
-    expect(t.last("files")).toEqual({ type: "files", files: null, error: "bad revision" });
+    expect(t.last("files")).toEqual({ type: "files", scope: { kind: "uncommitted" }, files: null, error: "bad revision" });
     await t.ask("reread");
     expect(t.last("files")).toMatchObject({ files: { files: [{ path: "a.ts" }] }, error: null });
+  });
+
+  it("tells what a request changed before it is answered", async () => {
+    const t = await shown();
+    for (const [op, args] of [
+      ["set", { name: "list", value: "paths" }],
+      ["comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: " a", body: "一", kind: "comment" }],
+      ["submit", { summary: "" }],
+      ["scope", { kind: "branch" }],
+      ["reread", {}],
+    ] as [string, Record<string, Json>][]) {
+      const before = t.posts.length;
+      await t.ask(op, args);
+      const since = t.posts.slice(before).map((one) => one.type);
+      expect([op, since.indexOf("response")]).toEqual([op, since.length - 1]);
+      expect([op, since.length > 1]).toEqual([op, true]);
+    }
+  });
+
+  it("does not hold a mark, a view or a base behind a message being sent", async () => {
+    let arrive!: () => void;
+    const t = await shown({ sending: new Promise((resolve) => (arrive = () => resolve())) });
+    const asked = t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: " a", body: "?", kind: "question" });
+    await t.ask("mark", { scope: { kind: "uncommitted" }, files: [] });
+    await t.ask("chooseBase", { base: "develop" });
+    expect(t.calls.at(-1)).toEqual({ method: "chooseBase", args: ["develop"] });
+    expect(t.state().comments).toEqual([]);
+    arrive();
+    expect(await asked).toBe("Claude");
+    expect(t.state().comments).toMatchObject([{ state: "sent" }]);
+  });
+
+  it("keeps what the frame is writing for a frame drawn anew, until it is let go", async () => {
+    const t = await shown();
+    const place = { kind: "lines", path: "a.ts", side: "new", start: 1, end: 1, ask: "comment" };
+    await t.ask("draft", { draft: { place, text: "書き" } });
+    await t.ask("draft", { draft: { place, text: "書きかけ" } });
+    expect(((await t.ask("hello")) as unknown as Hello).snapshot.drafts).toEqual([{ place, text: "書きかけ" }]);
+    await t.ask("draft", { draft: { place, text: "" } });
+    expect(((await t.ask("hello")) as unknown as Hello).snapshot.drafts).toEqual([]);
   });
 
   it("opens the Editor at the line the frame names, and does not take that place back on the next show", async () => {
@@ -614,20 +665,20 @@ describe("the review page", () => {
   it("does not hold the review's changes while the person picks", async () => {
     const t = await shown();
     const picking = t.ask("pickElement");
-    expect(await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" })).toBeNull();
+    expect(await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "一", kind: "comment" })).toBeNull();
     expect(await picking).toEqual(ELEMENT);
   });
 
   it("adds a comment on an element to the review, pending, and sends it with the comments on lines as one message, marked as an element", async () => {
     const t = await shown();
-    await t.ask("comment", { path: "a.ts", start: 1, end: 1, body: "一", kind: "comment" });
+    await t.ask("comment", { path: "a.ts", side: "new", start: 1, end: 1, quote: QUOTE[1], body: "一", kind: "comment" });
     expect(await t.ask("elementComment", { element: ELEMENT, body: "余白を詰めて" })).toBeNull();
     expect(t.sent).toEqual([]);
     expect(t.state().elements).toEqual([{ id: 2, element: ELEMENT, body: "余白を詰めて", state: "pending" }]);
     expect(t.state().nextId).toBe(3);
     await t.settle();
     expect(t.last("snapshot")).toMatchObject({ snapshot: { elements: [{ id: 2, state: "pending" }] } });
-    expect(await t.ask("submit")).toBe("Claude");
+    expect(await t.ask("submit", { summary: "" })).toBe("Claude");
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]!.text).toBe(
       [
@@ -646,7 +697,7 @@ describe("the review page", () => {
       ].join("\n"),
     );
     expect(t.state().elements.map((c) => c.state)).toEqual(["sent"]);
-    await expect(t.ask("submit")).rejects.toThrow("送るコメントがありません");
+    await expect(t.ask("submit", { summary: "" })).rejects.toThrow("送るコメントがありません");
   });
 
   it("sends a comment on an element at once in single mode, and refuses an empty one and what is not an element", async () => {

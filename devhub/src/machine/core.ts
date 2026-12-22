@@ -16,7 +16,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { SessionAnswer } from "./protocol.js";
+import type { Sentence, SessionAnswer } from "./protocol.js";
+import { said } from "./sentences.js";
 
 /** A refusal or failure the core answered, with its HTTP status. */
 export class CoreError extends Error {
@@ -195,7 +196,8 @@ export class Core {
           if (status >= 200 && status < 300) {
             one.resolve(message.body ?? null);
           } else {
-            const error = (message.body as { error?: unknown } | null)?.error;
+            const body = message.body as { error?: unknown; sentence?: Sentence } | null;
+            const error = body?.sentence === undefined ? body?.error : said(body.sentence);
             one.reject(
               new CoreError(
                 status,

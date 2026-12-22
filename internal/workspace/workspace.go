@@ -618,6 +618,8 @@ type View struct {
 	Path    string `json:"path"`
 	Status  string `json:"status,omitempty"`
 	OldPath string `json:"oldPath,omitempty"`
+	// Hash is the new side's id (Entry.Hash) the view was drawn from.
+	Hash string `json:"hash,omitempty"`
 	// Changed is set when the file is one of the diff's; an unchanged file
 	// (and every file in file mode) is drawn as it is.
 	Changed bool `json:"changed"`
@@ -724,7 +726,7 @@ func (w *Workspace) ReadBlob(id string) ([]byte, error) {
 // SinceView renders a changed file against the snapshot taken when it was
 // reviewed. New line numbers are the file's own, as in every other view.
 func (w *Workspace) SinceView(e Entry, snapshot []byte) (View, error) {
-	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Changed: true, SinceReview: true, Lines: []Line{}}
+	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Hash: e.Hash, Changed: true, SinceReview: true, Lines: []Line{}}
 	current, err := w.NewContent(e)
 	if err != nil {
 		return View{}, err
@@ -798,7 +800,7 @@ func (w *Workspace) plainView(p string) (View, error) {
 }
 
 func (w *Workspace) diffView(e Entry) (View, error) {
-	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Changed: true, Lines: []Line{}}
+	v := View{Path: e.Path, Status: e.Status, OldPath: e.OldPath, Hash: e.Hash, Changed: true, Lines: []Line{}}
 	switch {
 	case e.conflicted:
 		v.Notice = conflictNotice

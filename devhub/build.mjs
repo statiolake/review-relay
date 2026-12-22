@@ -26,3 +26,16 @@ await build({
   external: ["@devhub/api", "@devhub/api/*"],
   logLevel: "warning",
 });
+
+// What the page draws, without any drawing: a plain script beside the page's
+// own (`page/app.js`), as the global `ReviewModel`.
+await build({
+  entryPoints: { model: "src/page/index.ts" },
+  outdir: "dist/page",
+  bundle: true,
+  platform: "browser",
+  format: "iife",
+  globalName: "ReviewModel",
+  target: "es2022",
+  logLevel: "warning",
+});

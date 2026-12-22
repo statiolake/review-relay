@@ -61,4 +61,23 @@ describe("devhub/src", () => {
     expect(sources(UI).length).toBeGreaterThan(0);
     expect(refused).toEqual([]);
   });
+
+  it("keeps the page's model to its own, the frame's protocol and the core's: no Node, no DevHub, no DOM", () => {
+    const PAGE = join(SRC, "page");
+    const allowed = ["machine/protocol.js", "machine/sentences.js", "ui/frame.js", "ui/lines.js"].map((one) => join(SRC, one));
+    const refused: string[] = [];
+    for (const file of sources(PAGE)) {
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(SPECIFIER)) {
+        const specifier = match[1]!;
+        const local = specifier.startsWith(".") ? resolve(dirname(file), specifier) : undefined;
+        if (local === undefined ? specifier !== "@devhub/api" : relative(PAGE, local).startsWith("..") && !allowed.includes(local)) {
+          refused.push(`${relative(SRC, file)}: ${specifier}`);
+        }
+      }
+      if (/\b(?:document|window|devhub)\./u.test(source)) refused.push(`${relative(SRC, file)}: the page's globals`);
+    }
+    expect(sources(PAGE).length).toBeGreaterThan(0);
+    expect(refused).toEqual([]);
+  });
 });

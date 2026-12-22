@@ -47,22 +47,48 @@ export interface DiffInfo {
 export interface DiffBase {
   readonly name: string;
   readonly commit: string;
-  /** How it was chosen: `branch`'s base by the core, else the scope's own (`name`). */
-  readonly by: "pullRequest" | "nearest" | "default" | "name";
+  /** How it was chosen: by the person for this branch (`choice`), `branch`'s base by the core, else the scope's own (`name`). */
+  readonly by: "choice" | "pullRequest" | "nearest" | "default" | "name";
   /** The number of the pull request whose base it is. */
   readonly pullRequest?: number;
   /** How many more branches fit as well. */
   readonly tied?: number;
-  /** Why a pull request's base could not be known or taken: this may not be it. */
-  readonly doubt?: string;
+  /** The base was rewritten since this branch was cut from it: `commit` is where that was. */
+  readonly rewritten?: boolean;
+  /** Why the base chosen, or a pull request's, could not be known or taken: this may not be it. */
+  readonly doubt?: Sentence;
+  /** GitHub is being asked for the pull request, whose base may correct this one. */
+  readonly asking?: boolean;
+  /** Other bases to compare this branch with (`branch`'s). */
+  readonly others?: readonly OtherBase[];
 }
 
-/** `files(scope, reread)`; with `reread`, the branch's base is found anew, GitHub asked again. */
+export interface OtherBase {
+  readonly name: string;
+  readonly by: "pullRequest" | "nearest" | "default";
+  /** How many commits of this branch that one does not have. */
+  readonly commits: number;
+  /** The one taken when the person chooses none. */
+  readonly automatic?: boolean;
+}
+
+/** What the core says to a person: what it is, what it names, and in English. */
+export interface Sentence {
+  readonly code: string;
+  readonly values?: readonly string[];
+  readonly text: string;
+}
+
+/** `files(scope)`. */
 export interface FilesAnswer {
   readonly files: readonly ReviewFile[];
   /** Every mark of the diff, `path → id`, a file's that left the diff too. */
   readonly reviewed: Readonly<Record<string, string>>;
   readonly diff: DiffInfo;
+  /** What git has begun in the work tree and not finished (`merge`, `rebase`, `cherry-pick`, `revert`), or "". */
+  readonly operation: string;
+  /** Names this answer: `view` and `mark` given it do not read the diff's files again for a file that is as it was. */
+  readonly listing: string;
 }
 
 export interface ViewLine {
@@ -74,11 +100,13 @@ export interface ViewLine {
   readonly t: string;
 }
 
-/** `view(scope, path, full)`. */
+/** `view(scope, path, full, listing)`. */
 export interface ViewAnswer {
   readonly path: string;
   readonly status?: FileStatus;
   readonly oldPath?: string;
+  /** The new side's id (`ReviewFile.hash`) it was drawn from. */
+  readonly hash?: string;
   /** False: a file with no change in this diff, drawn as it is. */
   readonly changed: boolean;
   /** Drawn against the snapshot of its mark (changed since viewed). */
@@ -87,6 +115,8 @@ export interface ViewAnswer {
   readonly sinceLines?: readonly number[];
   readonly binary?: boolean;
   readonly notice?: string;
+  /** Which of the core's notices it is. */
+  readonly noticeCode?: string;
   readonly lines: readonly ViewLine[];
   /** Changes whenever the view does. */
   readonly version: string;
@@ -229,6 +259,9 @@ export const MACHINE = {
   view: "view",
   mark: "mark",
   clearMarks: "clearMarks",
+  chooseBase: "chooseBase",
+  /** `reread(scope)`, the scope followed: its base is found anew, GitHub asked again, and it is told whether or not it changed. */
+  reread: "reread",
   importMarks: "importMarks",
   follow: "follow",
   unfollow: "unfollow",

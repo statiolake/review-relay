@@ -8,6 +8,7 @@
  * part (`review.changed`).
  *
  * Reads never run twice at once: a change during one reads once more after.
+ * A change the part makes itself (`during`) is read once, when it is made.
  */
 import type { Scope } from "./protocol.js";
 
@@ -32,6 +33,7 @@ export class Follower {
   #starting: Promise<void> | undefined;
   #reading: Promise<void> | undefined;
   #again = false;
+  #making = 0;
 
   constructor(ports: FollowPorts) {
     this.#ports = ports;
@@ -41,14 +43,33 @@ export class Follower {
     return this.#scope;
   }
 
-  /** Follows `scope` (another scope replaces it) and reads it now. */
+  /**
+   * Follows `scope` (another scope replaces it): it is read now, and once
+   * more when the watches are armed, which on a large folder takes a while.
+   */
   async follow(scope: Scope): Promise<void> {
     this.#scope = scope;
-    if (this.#watches.length === 0) {
-      this.#starting ??= this.#arm().finally(() => (this.#starting = undefined));
-      await this.#starting;
+    if (this.#watches.length > 0) {
+      await this.changed();
+      return;
     }
+    this.#starting ??= this.#arm().finally(() => (this.#starting = undefined));
+    await Promise.all([this.changed(), this.#starting]);
     await this.changed();
+  }
+
+  /**
+   * A change of the part's own, read once it is made: what the watches and
+   * the core say of it meanwhile (`noticed`) is read with it.
+   */
+  async during<T>(change: () => Promise<T>): Promise<T> {
+    this.#making += 1;
+    try {
+      return await change();
+    } finally {
+      this.#making -= 1;
+      await this.changed();
+    }
   }
 
   /** Stops following: the page is hidden. */
@@ -58,7 +79,12 @@ export class Follower {
     this.#watches = [];
   }
 
-  /** Something changed: the followed scope is read again (once at a time). */
+  /** Something is said to have changed (a watch, the core's event). */
+  async noticed(): Promise<void> {
+    if (this.#making === 0) await this.changed();
+  }
+
+  /** The followed scope is read again (once at a time). */
   async changed(): Promise<void> {
     if (this.#scope === undefined) return;
     if (this.#reading !== undefined) {
@@ -81,7 +107,7 @@ export class Follower {
   }
 
   async #arm(): Promise<void> {
-    const watches = await this.#ports.watch(() => this.changed());
+    const watches = await this.#ports.watch(() => this.noticed());
     if (this.#scope === undefined) {
       // Hidden while the watches were armed.
       for (const watch of watches) watch.close();

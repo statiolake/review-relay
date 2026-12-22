@@ -19,10 +19,24 @@ speaking `src/ui/frame.ts`'s messages).
   replies (a new comment on the same lines, also offered on a comment in the
   code), and the overall comment, how comments are sent and the Agent move
   into it. `C` opens it (on a wide page, `C` shows or hides the column).
-- **The base** (基準): ブランチ is the core's `--branch` — the base of the
-  branch's open pull request, else the nearest branch it was cut from — with
-  its name, its commit and how it was chosen under the choice, and what may
-  be wrong with it when GitHub could not be asked (`gh` must be on the
+- **A press** is drawn at once and answered after: the model
+  (`src/page/review.ts`, no DOM) lays what was pressed over the review the
+  part told last until the part answers it; refused, it is taken back and
+  the sentence shown. Nothing is shown as sent before the Agent has it
+  (送っています…). The part tells what a request changed before it answers it.
+  Views are kept by their base and content, those beside the one shown read
+  ahead. `page/app.js` draws by keys (`draw`): what does not differ keeps its
+  node, focus and scroll.
+- **Drafts**: words written and not added stay at their place (lines, a
+  comment edited, an element) when another line or file is pressed or with
+  Esc, listed as 下書き; やめる throws them away. The part keeps a copy for a
+  frame drawn anew.
+- **The base** (基準): ブランチ is the core's `--branch` — the one chosen for
+  the branch, else the base of its open pull request, else the branch it was
+  cut from — with the others there are under it, one press each (`chooseBase`),
+  the choice kept per branch. Its name, its commit, how it was chosen and
+  what git has not finished (a merge, a rebase) are said there, and what may be
+  wrong with it when GitHub could not be asked (`gh` must be on the
   machine's PATH and signed in). 指定 takes a name, with Enter: a branch is
   compared from where this one left it, a commit or a tag from itself, and
   `X...` from the merge base with `X`. A name the core does not know is

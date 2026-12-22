@@ -18,6 +18,25 @@ export const AGENT_KEY = "agent";
 export type Layout = "inline" | "split";
 export const LAYOUT_KEY = "layout";
 
+/** Where words are written: on lines of a file (a comment or a question), over a comment (`edit`), or on the element picked. */
+export type Place =
+  | {
+      readonly kind: "lines";
+      readonly path: string;
+      readonly side: "new" | "old";
+      readonly start: number;
+      readonly end: number;
+      readonly ask: "comment" | "question";
+    }
+  | { readonly kind: "edit"; readonly id: number }
+  | { readonly kind: "element"; readonly element: PickedElement };
+
+/** Words written and neither added nor sent yet. */
+export interface Draft {
+  readonly place: Place;
+  readonly text: string;
+}
+
 /** What the frame draws apart from the files: the Workspace's review and the Agent beside it. */
 export interface Snapshot {
   /** The Workspace's folder (the machine's path). */
@@ -35,6 +54,8 @@ export interface Snapshot {
   readonly picked: PickedElement | null;
   /** The review's overall comment, as written so far (kept by the part, not stored). */
   readonly summary: string;
+  /** What the frame was writing (kept by the part, not stored), for a frame drawn anew. */
+  readonly drafts: readonly Draft[];
   readonly layout: Layout;
   /** The Workspace's Agents, for the person to choose the one a send goes to. */
   readonly agents: readonly { readonly id: string; readonly name: string }[];
@@ -58,10 +79,15 @@ export function agentLink(id: string): string {
   return `devhub:agent/${encodeURIComponent(id).replace(/:/gu, "%3A")}`;
 }
 
-/** The scope's files: read (`files`), being read (both `null`), or the core's refusal (`error`). */
+/** A scope's files: read (`files`), being read (both `null`), or the core's refusal (`error`). */
 export interface FilesShown {
   readonly files: FilesAnswer | null;
   readonly error: string | null;
+}
+
+/** `scope`'s files, as they are told. */
+export interface FilesTold extends FilesShown {
+  readonly scope: Scope;
 }
 
 /** `hello`'s answer: everything the frame draws, at once. */
@@ -83,7 +109,7 @@ export type Response =
 
 export type FrameEvent =
   | { readonly type: "snapshot"; readonly snapshot: Snapshot }
-  | ({ readonly type: "files" } & FilesShown)
+  | ({ readonly type: "files" } & FilesTold)
   | { readonly type: "theme"; readonly theme: Theme }
   /** Show `path` at its new side's `line` (one-based): the Editor's place, a file link. */
   | { readonly type: "open"; readonly path: string; readonly line: number }

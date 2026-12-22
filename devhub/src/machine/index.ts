@@ -53,16 +53,13 @@ export function activate(ctx: ExtensionContext): void {
       // `state`: comments or marks changed elsewhere. `navigate` is an
       // agent showing a comment of the core's threads, which DevHub's
       // front-end does not draw (its comments are messages to the Agent).
-      if (name === "state") void follower.changed();
+      if (name === "state") void follower.noticed();
     },
     log: ctx.log,
   });
 
-  const files = async (scope: Scope, reread = false): Promise<FilesAnswer> =>
-    (await core.request(
-      "GET",
-      scopedPath("/v1/files", scope, reread ? { reread: "1" } : {}),
-    )) as FilesAnswer;
+  const files = async (scope: Scope): Promise<FilesAnswer> =>
+    (await core.request("GET", scopedPath("/v1/files", scope))) as FilesAnswer;
 
   let said: string | undefined;
   const tell = async (changed: Changed): Promise<void> => {
@@ -109,25 +106,36 @@ export function activate(ctx: ExtensionContext): void {
   ctx.handle(MACHINE.session, async () => (await core.session()) as unknown as Json);
   ctx.handle(
     MACHINE.files,
-    async (scope, reread) => (await files(parseScope(scope), reread === true)) as unknown as Json,
+    async (scope) => (await files(parseScope(scope))) as unknown as Json,
   );
-  ctx.handle(MACHINE.view, async (scope, path, full) => {
-    const query: Record<string, string> = { path: text(path, "path") };
+  ctx.handle(MACHINE.reread, async (scope) => {
+    const path = scopedPath("/v1/files", parseScope(scope), { reread: "1" });
+    said = undefined;
+    // Refused, the read that follows is too, and tells it.
+    await follower.during(() => core.request("GET", path).catch(() => undefined));
+  });
+  const listed = (listing: Json | undefined): Record<string, string> =>
+    typeof listing === "string" ? { listing } : {};
+  ctx.handle(MACHINE.view, async (scope, path, full, listing) => {
+    const query: Record<string, string> = { path: text(path, "path"), ...listed(listing) };
     if (full === true) query.full = "1";
     return (await core.request(
       "GET",
       scopedPath("/v1/view", parseScope(scope), query),
     )) as Json;
   });
-  ctx.handle(MACHINE.mark, async (scope, list) => {
-    await core.request("PUT", scopedPath("/v1/reviewed", parseScope(scope)), {
-      files: marks(list),
-    });
-    await follower.changed();
+  ctx.handle(MACHINE.mark, async (scope, list, listing) => {
+    const path = scopedPath("/v1/reviewed", parseScope(scope), listed(listing));
+    const files = marks(list);
+    await follower.during(() => core.request("PUT", path, { files }));
   });
   ctx.handle(MACHINE.clearMarks, async (scope) => {
-    await core.request("DELETE", scopedPath("/v1/reviewed", parseScope(scope)));
-    await follower.changed();
+    const path = scopedPath("/v1/reviewed", parseScope(scope));
+    await follower.during(() => core.request("DELETE", path));
+  });
+  ctx.handle(MACHINE.chooseBase, async (base) => {
+    if (typeof base !== "string") throw new Error("the base must be a branch's name, or empty for the automatic one");
+    await follower.during(() => core.request("PUT", "/v1/base", { base }));
   });
   const importMarks = async (scope: Scope, given: Json): Promise<ImportAnswer> =>
     (await core.request("POST", scopedPath("/v1/reviewed/import", scope), {

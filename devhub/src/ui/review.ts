@@ -18,12 +18,12 @@ import {
   type PickedElement,
   type ReviewState,
   type Scope,
-  type ViewAnswer,
 } from "../machine/protocol.js";
 import {
   agentLink,
   FRAME_ID,
   parseRequest,
+  type Draft,
   type FrameEvent,
   type Hello,
   type Layout,
@@ -32,7 +32,6 @@ import {
 import {
   commentMessage,
   elementMessage,
-  rangeOf,
   sameScope,
   submittedMessage,
   toView,
@@ -111,6 +110,13 @@ function whole(value: Json | undefined, what: string, least: number): number {
   return value;
 }
 
+function commentById(state: ReviewState, id: number): Comment | ElementComment {
+  const comment =
+    state.comments.find((one) => one.id === id) ?? state.elements.find((one) => one.id === id);
+  if (comment === undefined) throw new Error(`コメント ${String(id)} はありません。`);
+  return comment;
+}
+
 export class ReviewPage {
   readonly #page: Page;
   readonly #frame: FrameHandle;
@@ -136,8 +142,10 @@ export class ReviewPage {
   #shown = false;
   /** The Editor's place last taken or given (`file:line`): a show with the same one leaves the review where it is. */
   #editorSeen: string | undefined;
-  /** The frame's requests that change the review, one at a time, each on the state the last one left. */
-  #actions: Promise<void> = Promise.resolve();
+  /** The changes of the review's state and what is sent of it, one at a time, each on the state the last one left. */
+  #changes: Promise<unknown> = Promise.resolve();
+  /** What the frame is writing, by its place. */
+  readonly #drafts = new Map<string, Draft>();
 
   constructor(page: Page, io: ReviewIo, root: string) {
     this.#page = page;
@@ -161,7 +169,7 @@ export class ReviewPage {
     this.#shown = true;
     const state = await this.#stateRead();
     await this.#agentsRead();
-    this.#snapshot();
+    await this.#tell();
     if (!this.#shown) return;
     await this.#io.machine(MACHINE.follow, state.scope as unknown as Json);
     await this.followEditor(false);
@@ -224,7 +232,7 @@ export class ReviewPage {
       this.#files = changed.files;
       this.#error = undefined;
     }
-    this.#tellFiles();
+    this.#tellFiles(state.scope);
   }
 
   // --- the frame ---------------------------------------------------------------
@@ -250,35 +258,52 @@ export class ReviewPage {
         },
       );
     };
-    // Reads go at once, and a pick, which waits on the person; changes
-    // wait for the one before.
-    if (request.op === "hello" || request.op === "view" || request.op === "pickElement") {
-      answer(this.handle(request.op, request.args));
-      return;
-    }
-    const done = this.#actions.then(() => this.handle(request.op, request.args));
-    this.#actions = done.then(
-      () => undefined,
-      () => undefined,
-    );
-    answer(done);
+    answer(this.handle(request.op, request.args));
   }
 
-  /** A request of the frame's; its answer, or a rejection with the sentence it shows. */
+  /** Runs `change` after the changes asked before it, on the state they left. */
+  #inTurn<T>(change: (state: ReviewState) => Promise<T>): Promise<T> {
+    const done = this.#changes.then(async () => change(await this.#stateRead()));
+    this.#changes = done.catch(() => undefined);
+    return done;
+  }
+
+  /** The state as `change` makes it, kept and told. */
+  async #edit(change: (state: ReviewState) => ReviewState): Promise<void> {
+    await this.#inTurn(async (state) => {
+      await this.#save(change(state));
+      await this.#tell();
+    });
+  }
+
+  /**
+   * A request of the frame's; its answer, or a rejection with the sentence
+   * it shows. What it changed is told before it is answered: the frame shows
+   * a press as done until then.
+   */
   async handle(op: string, args: Readonly<Record<string, Json>>): Promise<Json> {
     // Every request works on the review as read: one that could not be read
     // is refused here, and nothing is written over it.
-    const state = await this.#stateRead();
+    await this.#stateRead();
     switch (op) {
       case "hello":
         return (await this.#hello()) as unknown as Json;
       case "view":
-        return (await this.#view(text(args.path, "path"), args.full === true)) as unknown as Json;
+        return await this.#io.machine<Json>(
+          MACHINE.view,
+          args.scope ?? null,
+          text(args.path, "path"),
+          args.full === true,
+          args.listing ?? null,
+        );
       case "mark":
-        await this.#io.machine(MACHINE.mark, state.scope as unknown as Json, args.files ?? null);
+        await this.#io.machine(MACHINE.mark, args.scope ?? null, args.files ?? null, args.listing ?? null);
         return null;
       case "clearMarks":
-        await this.#io.machine(MACHINE.clearMarks, state.scope as unknown as Json);
+        await this.#io.machine(MACHINE.clearMarks, args.scope ?? null);
+        return null;
+      case "chooseBase":
+        await this.#io.machine(MACHINE.chooseBase, text(args.base, "base"));
         return null;
       case "reread":
         await this.#reread();
@@ -287,45 +312,48 @@ export class ReviewPage {
         await this.#set(text(args.name, "name"), args.value);
         return null;
       case "scope":
-        await this.#setScope(this.#scopeOf(args), state.recent);
+        await this.#setScope(this.#scopeOf(args));
         return null;
       case "revision":
         await this.#revision(text(args.revision, "revision"));
         return null;
       case "forget": {
         const revision = text(args.revision, "revision");
-        await this.#save({ ...state, recent: state.recent.filter((one) => one !== revision) });
-        this.#snapshot();
+        await this.#edit((now) => ({ ...now, recent: now.recent.filter((one) => one !== revision) }));
         return null;
       }
       case "comment":
         return await this.#comment(args);
+      case "draft":
+        this.#draft(args.draft);
+        return null;
       case "edit": {
         const id = whole(args.id, "id", 1);
         const body = text(args.body, "body");
-        if (this.#commentById(id).state !== "pending") throw new Error("送信済みのコメントは編集できません。");
-        await this.#save({
-          ...state,
-          comments: state.comments.map((one) => (one.id === id ? { ...one, body } : one)),
-          elements: state.elements.map((one) => (one.id === id ? { ...one, body } : one)),
+        await this.#edit((now) => {
+          if (commentById(now, id).state !== "pending") throw new Error("送信済みのコメントは編集できません。");
+          return {
+            ...now,
+            comments: now.comments.map((one) => (one.id === id ? { ...one, body } : one)),
+            elements: now.elements.map((one) => (one.id === id ? { ...one, body } : one)),
+          };
         });
-        this.#snapshot();
         return null;
       }
       case "delete": {
         const id = whole(args.id, "id", 1);
-        this.#commentById(id);
-        await this.#save({
-          ...state,
-          comments: state.comments.filter((one) => one.id !== id),
-          elements: state.elements.filter((one) => one.id !== id),
+        await this.#edit((now) => {
+          commentById(now, id);
+          return {
+            ...now,
+            comments: now.comments.filter((one) => one.id !== id),
+            elements: now.elements.filter((one) => one.id !== id),
+          };
         });
-        this.#snapshot();
         return null;
       }
       case "deleteComments":
-        await this.#save({ ...state, comments: [], elements: [] });
-        this.#snapshot();
+        await this.#edit((now) => ({ ...now, comments: [], elements: [] }));
         return null;
       case "pickElement":
         return await this.#pickElement();
@@ -333,12 +361,13 @@ export class ReviewPage {
         return await this.#elementComment(args);
       case "dropPicked":
         this.#picked = undefined;
-        this.#snapshot();
+        await this.#tell();
         return null;
       case "summary":
         this.#summary = text(args.text, "text");
         return null;
       case "submit":
+        this.#summary = text(args.summary, "summary");
         return await this.#submit();
       case "editor": {
         const file = absoluteIn(this.#root, text(args.path, "path"));
@@ -349,19 +378,19 @@ export class ReviewPage {
       }
       case "agents":
         await this.#agentsRead();
-        this.#snapshot();
+        await this.#tell();
         return null;
       case "chooseAgent": {
         const id = text(args.id, "id");
         await this.#agentsRead();
         const agent = this.#agents.find((one) => one.id === id);
         if (agent === undefined) {
-          this.#snapshot();
+          await this.#tell();
           throw new Error("その Agent はもうこのワークスペースにいません。");
         }
         await this.#io.chooseAgent(id);
         this.#agent = agent;
-        this.#snapshot();
+        await this.#tell();
         return null;
       }
       case "openAgent": {
@@ -401,6 +430,7 @@ export class ReviewPage {
       elements: state.elements,
       picked: this.#picked ?? null,
       summary: this.#summary,
+      drafts: [...this.#drafts.values()],
       layout: this.#layout,
       agents: this.#agents,
       agent:
@@ -415,17 +445,14 @@ export class ReviewPage {
   }
 
   /** Tells the frame the review as it is now. */
-  #snapshot(): void {
-    void this.#snapshotOf().then(
-      (snapshot) => this.#post({ type: "snapshot", snapshot }),
-      (error: unknown) => this.#fail(error),
-    );
+  async #tell(): Promise<void> {
+    this.#post({ type: "snapshot", snapshot: await this.#snapshotOf() });
   }
 
-  #tellFiles(): void {
+  #tellFiles(scope: Scope): void {
     const left = (this.#files?.files ?? []).filter(toView).length;
     this.#page.setBadge(left === 0 ? undefined : left);
-    this.#post({ type: "files", files: this.#files ?? null, error: this.#error ?? null });
+    this.#post({ type: "files", scope, files: this.#files ?? null, error: this.#error ?? null });
   }
 
   #fail(error: unknown): void {
@@ -473,55 +500,46 @@ export class ReviewPage {
       if (!message(error).includes(STATE_CHANGED)) throw error;
       this.#state = undefined;
       await this.#stateRead();
-      this.#snapshot();
+      await this.#tell();
       throw new Error(CHANGED_ELSEWHERE);
     }
     this.#state = kept;
   }
 
-  async #view(path: string, full: boolean): Promise<ViewAnswer> {
-    const state = await this.#stateRead();
-    return (await this.#io.machine<Json>(
-      MACHINE.view,
-      state.scope as unknown as Json,
-      path,
-      full,
-    )) as unknown as ViewAnswer;
-  }
-
-  #commentById(id: number): Comment | ElementComment {
-    const state = this.#state!;
-    const comment =
-      state.comments.find((one) => one.id === id) ?? state.elements.find((one) => one.id === id);
-    if (comment === undefined) throw new Error(`コメント ${String(id)} はありません。`);
-    return comment;
-  }
-
   async #set(name: string, value: Json | undefined): Promise<void> {
-    const state = this.#state!;
     switch (name) {
       case "list":
         if (value !== "tree" && value !== "paths") throw new Error("list must be tree or paths");
-        await this.#save({ ...state, list: value });
+        await this.#edit((state) => ({ ...state, list: value }));
         break;
       case "mode":
         if (value !== "review" && value !== "single") throw new Error("mode must be review or single");
-        await this.#save({ ...state, mode: value });
+        await this.#edit((state) => ({ ...state, mode: value }));
         break;
       case "sinceViewed":
       case "onlyUnviewed":
         if (typeof value !== "boolean") throw new Error(`${name} must be true or false`);
-        await this.#save({ ...state, [name]: value });
+        await this.#edit((state) => ({ ...state, [name]: value }));
         break;
       case "layout":
         if (value !== "inline" && value !== "split") throw new Error("layout must be inline or split");
         await this.#io.setLayout(value);
         this.#layout = value;
+        await this.#tell();
         break;
       default:
         throw new Error(`the review has no setting "${name}"`);
     }
-    this.#snapshot();
+  }
+
+  /** Keeps what the frame is writing at a place; with no text, lets go of it. */
+  #draft(value: Json | undefined): void {
+    const draft = value as unknown as Draft | null | undefined;
+    if (typeof draft?.text !== "string" || typeof draft.place !== "object") throw new Error("draft must be a place and its text");
+    const { place } = draft;
+    const key = JSON.stringify(place.kind === "element" ? place.kind : place);
+    if (draft.text === "") this.#drafts.delete(key);
+    else this.#drafts.set(key, draft);
   }
 
   #scopeOf(args: Readonly<Record<string, Json>>): Scope {
@@ -531,13 +549,12 @@ export class ReviewPage {
     throw new Error("scope must be branch, uncommitted or revision");
   }
 
-  async #setScope(scope: Scope, recent: readonly string[]): Promise<void> {
-    const state = this.#state!;
-    await this.#save({ ...state, scope, recent });
-    this.#files = undefined;
+  /** Takes `scope`, and follows it: what was read of it before (`files`) is told at once. */
+  async #setScope(scope: Scope, recent?: readonly string[], files?: FilesAnswer): Promise<void> {
+    await this.#edit((state) => ({ ...state, scope, recent: recent ?? state.recent }));
+    this.#files = files;
     this.#error = undefined;
-    this.#snapshot();
-    this.#tellFiles();
+    if (files !== undefined) this.#tellFiles(scope);
     if (this.#shown) await this.#io.machine(MACHINE.follow, scope as unknown as Json);
     else await this.#reread();
   }
@@ -552,68 +569,76 @@ export class ReviewPage {
     const revision = written.trim();
     if (revision === "") throw new Error("ブランチ名かリビジョンを書いてください。");
     const scope: Scope = { kind: "revision", revision };
+    let files: FilesAnswer;
     try {
-      await this.#io.machine(MACHINE.files, scope as unknown as Json);
+      files = (await this.#io.machine<Json>(MACHINE.files, scope as unknown as Json)) as unknown as FilesAnswer;
     } catch (error: unknown) {
       throw new Error(`「${revision}」とは比べられません: ${message(error)}`);
     }
     await this.#setScope(
       scope,
       [revision, ...state.recent.filter((one) => one !== revision)].slice(0, 10),
+      files,
     );
   }
 
+  /** Has the scope's files read again: told (`changed`) while the page is shown and follows them, else read here. */
   async #reread(): Promise<void> {
-    const state = this.#state!;
-    try {
-      this.#files = (await this.#io.machine<Json>(
-        MACHINE.files,
-        state.scope as unknown as Json,
-        true,
-      )) as unknown as FilesAnswer;
-      this.#error = undefined;
-    } catch (error: unknown) {
-      this.#files = undefined;
-      this.#error = message(error);
+    const { scope } = this.#state!;
+    if (this.#shown) {
+      await this.#io.machine(MACHINE.reread, scope as unknown as Json);
+      return;
     }
-    this.#tellFiles();
+    let files: FilesAnswer | undefined;
+    let refused: string | undefined;
+    try {
+      files = (await this.#io.machine<Json>(MACHINE.files, scope as unknown as Json)) as unknown as FilesAnswer;
+    } catch (error: unknown) {
+      refused = message(error);
+    }
+    // Another scope was chosen meanwhile: its own files are told.
+    if (!sameScope(scope, this.#state!.scope)) return;
+    this.#files = files;
+    this.#error = refused;
+    this.#tellFiles(scope);
   }
 
   /**
-   * A new comment on new-side lines `start`–`end` (one-based) of `path`:
-   * kept pending in review mode, sent at once in single mode or as a
-   * question. Answers the Agent's name when it was sent.
+   * A new comment on lines `start`–`end` (one-based) of a side of `path`,
+   * quoted as the frame draws them: kept pending in review mode, sent at
+   * once in single mode or as a question. Answers the Agent's name when it
+   * was sent.
    */
   async #comment(args: Readonly<Record<string, Json>>): Promise<Json> {
-    const state = this.#state!;
-    const path = text(args.path, "path");
-    const body = text(args.body, "body");
-    const kind = args.kind === "question" ? "question" : "comment";
     const start = whole(args.start, "start", 1);
-    const end = whole(args.end, "end", start);
-    if (body.trim() === "") throw new Error("何も書かれていません。");
-    const view = await this.#view(path, args.full === true);
-    const from = view.lines.findIndex((line) => line.n === start);
-    const to = view.lines.findIndex((line) => line.n === end);
-    if (from < 0 || to < 0) throw new Error(`${path} の ${String(start)}–${String(end)} 行は差分にありません。`);
-    const comment: Comment = {
-      ...rangeOf(view.lines, from, to),
-      id: state.nextId,
-      path,
-      body,
-      kind,
-      state: "pending",
-    };
-    const now = kind === "question" || state.mode === "single";
-    let kept = comment;
-    if (now) {
-      const agent = await this.#recipient();
-      await this.#io.send(agent.id, commentMessage(this.#io.texts(), this.#root, comment));
-      kept = { ...comment, state: "sent", sentAt: Date.now() };
-    }
-    await this.#save({ ...state, nextId: state.nextId + 1, comments: [...state.comments, kept] });
-    this.#snapshot();
-    return now ? this.#agent!.name : null;
+    const written = {
+      path: text(args.path, "path"),
+      side: args.side === "old" ? "old" : "new",
+      start,
+      end: whole(args.end, "end", start),
+      quote: text(args.quote, "quote"),
+      body: text(args.body, "body"),
+      kind: args.kind === "question" ? "question" : "comment",
+    } as const;
+    if (written.body.trim() === "") throw new Error("何も書かれていません。");
+    return await this.#inTurn(async (state) => {
+      const comment: Comment = { ...written, id: state.nextId, state: "pending" };
+      const to =
+        written.kind === "question" || state.mode === "single"
+          ? await this.#send(() => commentMessage(this.#io.texts(), this.#root, comment))
+          : null;
+      const kept: Comment = to === null ? comment : { ...comment, state: "sent", sentAt: Date.now() };
+      await this.#save({ ...state, nextId: state.nextId + 1, comments: [...state.comments, kept] });
+      await this.#tell();
+      return to;
+    });
+  }
+
+  /** Sends to the Agent a send goes to now, and answers its name. */
+  async #send(message: () => string): Promise<string> {
+    const agent = await this.#recipient();
+    await this.#io.send(agent.id, message());
+    return agent.name;
   }
 
   /**
@@ -637,7 +662,7 @@ export class ReviewPage {
   async #recipient(): Promise<AgentRef> {
     await this.#agentsRead();
     if (this.#agent === undefined) {
-      this.#snapshot();
+      await this.#tell();
       throw new Error(this.#agents.length === 0 ? NO_AGENT : CHOOSE_AGENT);
     }
     return this.#agent;
@@ -661,7 +686,7 @@ export class ReviewPage {
     }
     if (picked !== undefined) {
       this.#picked = picked;
-      this.#snapshot();
+      await this.#tell();
     }
     await this.#io.showPage();
     return (picked ?? null) as unknown as Json;
@@ -673,49 +698,41 @@ export class ReviewPage {
    * sent.
    */
   async #elementComment(args: Readonly<Record<string, Json>>): Promise<Json> {
-    const state = this.#state!;
     const element = parseElement(args.element, "element");
     const body = text(args.body, "body");
     if (body.trim() === "") throw new Error("何も書かれていません。");
-    const comment: ElementComment = { id: state.nextId, element, body, state: "pending" };
-    const now = state.mode === "single";
-    let kept = comment;
-    if (now) {
-      const agent = await this.#recipient();
-      await this.#io.send(agent.id, elementMessage(this.#io.texts(), this.#root, comment));
-      kept = { ...comment, state: "sent", sentAt: Date.now() };
-    }
-    await this.#save({ ...state, nextId: state.nextId + 1, elements: [...state.elements, kept] });
-    this.#picked = undefined;
-    this.#snapshot();
-    return now ? this.#agent!.name : null;
+    return await this.#inTurn(async (state) => {
+      const comment: ElementComment = { id: state.nextId, element, body, state: "pending" };
+      const to =
+        state.mode === "single"
+          ? await this.#send(() => elementMessage(this.#io.texts(), this.#root, comment))
+          : null;
+      const kept: ElementComment = to === null ? comment : { ...comment, state: "sent", sentAt: Date.now() };
+      await this.#save({ ...state, nextId: state.nextId + 1, elements: [...state.elements, kept] });
+      this.#picked = undefined;
+      await this.#tell();
+      return to;
+    });
   }
 
   /** The review: the overall comment and every pending comment, sent as one message. Answers the Agent's name. */
   async #submit(): Promise<Json> {
-    const state = this.#state!;
-    const pending = state.comments.filter((one) => one.state === "pending");
-    const elements = state.elements.filter((one) => one.state === "pending");
-    if (pending.length === 0 && elements.length === 0 && this.#summary.trim() === "") {
-      throw new Error("送るコメントがありません。");
-    }
-    const agent = await this.#recipient();
-    await this.#io.send(
-      agent.id,
-      submittedMessage(this.#io.texts(), this.#root, this.#summary, pending, elements),
-    );
-    const at = Date.now();
-    await this.#save({
-      ...state,
-      comments: state.comments.map((one) =>
-        one.state === "pending" ? { ...one, state: "sent", sentAt: at } : one,
-      ),
-      elements: state.elements.map((one) =>
-        one.state === "pending" ? { ...one, state: "sent", sentAt: at } : one,
-      ),
+    return await this.#inTurn(async (state) => {
+      const summary = this.#summary;
+      const pending = state.comments.filter((one) => one.state === "pending");
+      const elements = state.elements.filter((one) => one.state === "pending");
+      if (pending.length === 0 && elements.length === 0 && summary.trim() === "") {
+        throw new Error("送るコメントがありません。");
+      }
+      const to = await this.#send(() => submittedMessage(this.#io.texts(), this.#root, summary, pending, elements));
+      const sentAt = Date.now();
+      const sent = <T extends Comment | ElementComment>(one: T): T =>
+        one.state === "pending" ? { ...one, state: "sent", sentAt } : one;
+      await this.#save({ ...state, comments: state.comments.map(sent), elements: state.elements.map(sent) });
+      // Written on while it was sent: that is not sent.
+      if (this.#summary === summary) this.#summary = "";
+      await this.#tell();
+      return to;
     });
-    this.#summary = "";
-    this.#snapshot();
-    return agent.name;
   }
 }
