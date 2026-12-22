@@ -98,7 +98,7 @@ export function drawComments(): void {
     if (rows.length === 0) {
       rows.push(all.length > 0
         ? el("dh-empty", { heading: state.filter === "sent" ? "送信済みのコメントはありません" : "保留中のコメントはありません" })
-        : el("dh-empty", { heading: "コメントはまだありません", message: `行番号を押すか、行で ${keysOf("comment")} を押すと書けます。` }));
+        : el("dh-empty", { heading: "コメントはありません", message: `行番号を押すか、行で ${keysOf("comment")} を押すと書けます。` }));
     }
     return rows;
   });
