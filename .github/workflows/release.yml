@@ -1,24 +1,95 @@
-# On a v* tag: builds everything one release holds (scripts/release-assets.sh)
+# One release: builds everything one release holds (scripts/release-assets.sh)
 # — the core for every platform, the VSIX, DevHub's extension once devhub/
-# exists, and SHA256SUMS — and publishes them as that tag's GitHub release
+# exists, and SHA256SUMS — and publishes them as the tag's GitHub release
 # (scripts/publish-release.sh: a draft, every asset, then published, once; the
 # repository's releases are immutable, and a published one is never touched).
 # The tag must be the version (main.go's and vscode/package.json's); the
 # release notes are the tag's message.
+#
+# Two ways to start it, one path from there: a pushed v* tag, or by hand
+# (workflow_dispatch) with that tag's name as `version`. By hand, the run
+# must be on the default branch's newest commit, whose CI is green, and the
+# tag must not be there yet; the workflow makes it, with the commit's subject
+# as its message, once everything is built and checked, and takes it back if
+# the release is not published. A dry run (the default) stops before the tag
+# and says what it would publish.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to release, as its tag: vX.Y.Z, equal to the manifest's"
+        type: string
+        required: true
+      dry_run:
+        description: "Build and check everything, but make no tag and publish nothing"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: write # the tag and the release
+  checks: read # the commit's CI
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+env:
+  TAG: ${{ inputs.version || github.ref_name }}
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: "By hand: the default branch's newest commit, CI green, a new tag"
+        id: check
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          refuse() { echo "::error::$1"; exit 1; }
+
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            refuse "The version must have the form vX.Y.Z (for example v1.2.3). Start the release again with such a version."
+          [ "$GITHUB_REF" = "refs/heads/$BRANCH" ] ||
+            refuse "A release is made from $BRANCH only, and this run was started from $GITHUB_REF. Start it again from $BRANCH."
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/heads/$BRANCH" --jq .sha)
+          [ "$GITHUB_SHA" = "$newest" ] ||
+            refuse "$BRANCH has moved to $newest since this run was started at $GITHUB_SHA. Start the release again to release the newest commit."
+
+          there=$(git ls-remote origin "refs/tags/$TAG")
+          if [ -n "$there" ]; then
+            [ "$DRY_RUN" = true ] ||
+              refuse "The tag $TAG is there already, and a released version never changes. Raise the version in main.go, vscode/package.json and devhub/manifest.json, push that, and release the new version."
+            echo "::warning::The tag $TAG is there already: a real run would refuse here. The dry run goes on."
+            echo "there=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Every check of the commit but this job's own, this run's and earlier ones'.
+          deadline=$((SECONDS + 1800))
+          while :; do
+            checks=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+              --jq '.check_runs[] | select(.name != env.GITHUB_JOB) | [.name, .status, .conclusion // ""] | @tsv')
+            failed=$(awk -F '\t' '$2 == "completed" && $3 !~ /^(success|skipped|neutral)$/ { print $1 " (" $3 ")" }' <<< "$checks" | paste -sd, -)
+            [ -z "$failed" ] ||
+              refuse "CI of $GITHUB_SHA is not green: $failed. Fix it on $BRANCH (or run the failed jobs again), and start the release again once CI is green."
+            waiting=$(awk -F '\t' 'NF && $2 != "completed" { print $1 }' <<< "$checks" | paste -sd, -)
+            if [ -n "$checks" ] && [ -z "$waiting" ]; then break; fi
+            [ "$SECONDS" -lt "$deadline" ] ||
+              refuse "CI of $GITHUB_SHA has not finished in 30 minutes (${waiting:-it has not started}). Start the release again once CI is green."
+            echo "Waiting for CI: ${waiting:-not started yet}"
+            sleep 20
+          done
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -28,15 +99,68 @@ jobs:
           node-version: 22
       - name: The tag is the version
         run: |
-          test "v$(jq -r .version vscode/package.json)" = "$GITHUB_REF_NAME"
-          test "v$(jq -r .version devhub/manifest.json)" = "$GITHUB_REF_NAME"
+          for file in vscode/package.json devhub/manifest.json; do
+            version=v$(jq -r .version "$file")
+            if [ "$version" != "$TAG" ]; then
+              echo "::error::$file says $version, not $TAG. Release the version it says, or change it there first."
+              exit 1
+            fi
+          done
       - name: Build the assets
         run: scripts/release-assets.sh release
       - name: The host's core reports the version
         run: |
           tar -xzf release/review-relay-linux-amd64.tar.gz -O review-relay > /tmp/core && chmod +x /tmp/core
-          test "v$(/tmp/core version)" = "$GITHUB_REF_NAME"
+          version=v$(/tmp/core version)
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::The built core (main.go) says $version, not $TAG. Release the version it says, or change it there first."
+            exit 1
+          fi
+      - name: What a real run would publish
+        if: inputs.dry_run
+        env:
+          THERE: ${{ steps.check.outputs.there }}
+        run: |
+          {
+            echo "Dry run: no tag made, nothing published."
+            if [ "$THERE" = true ]; then
+              echo "The tag $TAG is there already, so a real run would refuse. For a new version it would publish this, at $GITHUB_SHA:"
+            else
+              echo "A real run would make the tag $TAG at $GITHUB_SHA and publish this as its immutable release:"
+            fi
+            echo "Notes: $(git log -1 --format=%s)"
+            echo "Assets (sha256, name):"
+            (cd release && sha256sum -- *)
+          } | tee dry-run.txt
+          { echo '```'; cat dry-run.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          text=$(cat dry-run.txt)
+          text=${text//'%'/'%25'}
+          echo "::notice title=Dry run of $TAG::${text//$'\n'/'%0A'}"
+      - name: "By hand: make the tag"
+        id: tag
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        run: |
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "$TAG" --cleanup=whitespace -m "$(git log -1 --format=%s)" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
       - name: Publish the release (draft, assets, then published; immutable)
+        id: publish
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/publish-release.sh "$GITHUB_REF_NAME"
+        run: scripts/publish-release.sh "$TAG"
+      - name: "By hand: take the tag back if its release was not published"
+        if: always() && steps.tag.outcome == 'success' && steps.publish.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent 2> published.err; then
+            echo "::warning::The release $TAG is published, so its tag stays. The step above says what is wrong with it."
+          elif grep -q 'HTTP 404' published.err; then
+            git push origin ":refs/tags/$TAG"
+            echo "::notice::The release $TAG was not published, and its tag is taken back. Start the release again once the error above is dealt with."
+          else
+            cat published.err >&2
+            echo "::error::Could not tell whether the release $TAG is published, so its tag is left. If the repository has no such release, delete the tag $TAG before starting the release again."
+            exit 1
+          fi

@@ -161,7 +161,7 @@ scripts/build-bins.sh --check     # two builds, apart, must be the same bytes
 nvim/tests/run.sh                 # the Neovim plugin, headless (NVIM=… for another Neovim)
 ```
 
-`bin/` is not committed. A `v*` tag (the version of `main.go` and `vscode/package.json`) runs `.github/workflows/release.yml`: `scripts/release-assets.sh` builds the core for every platform, the VSIX and, once `devhub/manifest.json` exists, `devhub-extension.tgz` (`scripts/devhub-extension.sh`), with `SHA256SUMS`, and publishes them as the tag's release.
+`bin/` is not committed. A `v*` tag (the version of `main.go` and `vscode/package.json`) runs `.github/workflows/release.yml`: `scripts/release-assets.sh` builds the core for every platform, the VSIX and, once `devhub/manifest.json` exists, `devhub-extension.tgz` (`scripts/devhub-extension.sh`), with `SHA256SUMS`, and publishes them as the tag's release. The same workflow can be started by hand on the default branch's newest commit, once its CI is green (Actions > Release > Run workflow, with `version` = `vX.Y.Z`): it makes the tag itself, last, with the commit's subject as the release notes. `dry_run`, on by default, builds and checks everything and publishes nothing.
 
 ## License
 
