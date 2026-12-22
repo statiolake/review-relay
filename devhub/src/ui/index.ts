@@ -44,7 +44,10 @@ const part: PartModule = {
     ctx.commands.register(
       "open",
       async (_args, context) => {
-        const workspace = context?.task.workspace;
+        const workspace =
+          context !== undefined && "task" in context
+            ? context.task.workspace
+            : undefined;
         if (workspace === undefined)
           throw new Error("差分を開く runs on a task with an open Workspace");
         await ctx.pages.show(workspace);
