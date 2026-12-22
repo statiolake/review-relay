@@ -271,6 +271,10 @@ export class Review {
         }));
     }
     const now = this.shown.snapshot.mode === "single" || (place.kind === "lines" && place.ask === "question");
+    // Told before it is answered: once the part has kept one more, that is the comment, and not this.
+    const before = new Set([...this.#snapshot!.comments, ...this.#snapshot!.elements].map((one) => one.id));
+    const kept = (shown: Shown): boolean =>
+      [...shown.comments, ...shown.elements].some((one) => one.arriving === undefined && one.body === body && !before.has(one.id));
     const onItsWay = { id: this.#nextId--, body, state: now ? "sending" : "pending", arriving: true } as const;
     if (place.kind === "element") {
       const { element } = place;
@@ -278,7 +282,7 @@ export class Review {
         this.#do("elementComment", { element: asJson(element), body }, (shown) => ({
           ...shown,
           snapshot: { ...shown.snapshot, picked: null },
-          elements: [...shown.elements, { ...onItsWay, element }],
+          elements: kept(shown) ? shown.elements : [...shown.elements, { ...onItsWay, element }],
         }));
     }
     const { path, ask: kind } = place;
@@ -286,7 +290,7 @@ export class Review {
     return () =>
       this.#do("comment", { path, body, kind, ...range }, (shown) => ({
         ...shown,
-        comments: [...shown.comments, { ...onItsWay, path, kind, ...range }],
+        comments: kept(shown) ? shown.comments : [...shown.comments, { ...onItsWay, path, kind, ...range }],
       }));
   }
 
@@ -329,7 +333,7 @@ export class Review {
     const { comments, elements } = this.shown;
     const going = new Set([...comments, ...elements].filter((one) => one.state === "pending").map((one) => one.id));
     const sending = <T extends { id: number; state: string }>(one: T): T =>
-      going.has(one.id) ? { ...one, state: "sending" } : one;
+      going.has(one.id) && one.state === "pending" ? { ...one, state: "sending" } : one;
     return await this.#do("submit", { summary }, (shown) => ({
       ...shown,
       comments: shown.comments.map(sending),

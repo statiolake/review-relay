@@ -70,6 +70,24 @@ describe("the review between a press and its answer", () => {
     expect(review.shown).toMatchObject({ unread: false, files: [{ path: "b.ts" }] });
   });
 
+  it("shows a comment once when the part tells it before it answers, and as sent from then on", async () => {
+    const { review, asked, last, snapshot } = started();
+    const read = review.readView("a.ts");
+    last().resolve(view("a.ts"));
+    review.drafts.write(PLACE, "一");
+    const added = review.submit(PLACE, await read);
+    const comment = { id: 1, path: "a.ts", side: "new", start: 1, end: 1, quote: "+x", body: "一", kind: "comment", state: "pending" } as const;
+    review.snapshot({ ...snapshot, comments: [comment] });
+    expect(review.shown.comments).toEqual([comment]);
+    last().resolve(null);
+    await added;
+    const sent = review.send("");
+    review.snapshot({ ...snapshot, comments: [{ ...comment, state: "sent", sentAt: 1 }] });
+    expect(review.shown.comments).toMatchObject([{ id: 1, state: "sent" }]);
+    asked.at(-1)!.resolve("Claude");
+    expect(await sent).toBe("Claude");
+  });
+
   it("never shows as sent what the Agent has not got", async () => {
     const { review, asked, snapshot } = started();
     review.snapshot({ ...snapshot, comments: [{ id: 1, path: "a.ts", side: "new", start: 1, end: 1, quote: "+x", body: "一", kind: "comment", state: "pending" }] });
