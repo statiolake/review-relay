@@ -178,9 +178,6 @@ func (w *Workspace) baseBranch() (chosen, error) {
 	if err != nil {
 		return chosen{}, err
 	}
-	if b.current != "" && b.def != "" && shortName(b.current) == shortName(b.def) {
-		return chosen{name: w.nameOf(b.def), by: ByDefault}, nil
-	}
 	var pr pullRequest
 	if w.mayHavePullRequest(b) {
 		name := shortName(b.current)
@@ -205,6 +202,9 @@ func (w *Workspace) baseBranch() (chosen, error) {
 			return chosen{name: w.nameOf(ref), by: ByPullRequest, pullRequest: pr.number}, nil
 		}
 		pr.doubt = err.Error()
+	}
+	if b.current != "" && b.def != "" && shortName(b.current) == shortName(b.def) {
+		return chosen{name: w.nameOf(b.def), by: ByDefault, doubt: pr.doubt}, nil
 	}
 	if key != w.bases.key {
 		found, err := w.nearest(b)

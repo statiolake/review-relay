@@ -196,6 +196,9 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 	git(t, dir, "config", "branch.theirs.remote", "origin")
 	git(t, dir, "config", "branch.theirs.merge", "refs/pull/7/head")
 	wantBase(t, dir, "origin/release", ByPullRequest)
+	// The default branch's own (a release of develop into another).
+	git(t, dir, "switch", "-q", "develop")
+	wantBase(t, dir, "origin/release", ByPullRequest)
 	git(t, dir, "switch", "-q", "x")
 
 	// What GitHub said is held, and asked again when the review is read again.
