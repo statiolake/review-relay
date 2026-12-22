@@ -165,27 +165,8 @@ describe("the machine part", () => {
     expect(uncommitted.files.find((f) => f.path === "src/c.txt")?.oldPath).toBe("src/b.txt");
     expect(uncommitted.files.find((f) => f.path === "new.txt")?.untracked).toBe(true);
 
-    const fromMain = await part.call<FilesAnswer>("files", { kind: "revision", revision: "main" });
-    // A branch: from where this one left it, as `branch`'s base is taken.
-    expect(fromMain.diff.args).toEqual(["--merge-base", "main"]);
-    expect(fromMain.diff.base?.by).toBe("name");
-    const fromCommit = await part.call<FilesAnswer>("files", { kind: "revision", revision: "HEAD~1" });
-    expect(fromCommit.diff.args).toEqual(["HEAD~1"]);
-    await expect(part.call("files", { kind: "revision", revision: "nowhere" })).rejects.toThrow(
-      '「nowhere」というブランチ、タグ、コミットはありません。',
-    );
-    const mergeBase = await part.call<FilesAnswer>("files", {
-      kind: "revision",
-      revision: "main...",
-    });
-    expect(mergeBase.diff.args).toEqual(["--merge-base", "main"]);
-
-    // The core's rule, its sentence.
-    await expect(
-      part.call("files", { kind: "revision", revision: "main..topic" }),
-    ).rejects.toThrow(/is a range, and a scope's right side is always the work tree/u);
     await expect(part.call("files", { kind: "staged" })).rejects.toThrow(
-      "scope.kind must be branch, uncommitted or revision",
+      "scope.kind must be branch or uncommitted",
     );
   });
 
@@ -295,7 +276,7 @@ describe("the machine part", () => {
     git(main, "worktree", "add", "-q", "-b", "side", linked);
     const part = start(linked);
     expect(await part.call("session")).toEqual({ root: linked, owner: true });
-    await part.call("follow", { kind: "revision", revision: "main" });
+    await part.call("follow", BRANCH);
     expect(part.told).toHaveLength(1);
 
     // Its own HEAD (in the main checkout's .git/worktrees/): a commit.
@@ -335,15 +316,30 @@ describe("the machine part", () => {
     await expect(part.call("chooseBase", "nowhere")).rejects.toThrow("「nowhere」というブランチ");
   });
 
-  it("tells the ui part the core's refusal of a followed scope", async () => {
+  it("tells the ui part the core's refusal of a followed scope, a branch with no base to compare with", async () => {
     const folder = repository();
+    git(folder, "checkout", "-q", "--orphan", "alone");
+    git(folder, "branch", "-D", "main");
     const part = start(folder);
-    await part.call("follow", { kind: "revision", revision: "nowhere" });
-    expect(part.told).toHaveLength(1);
-    expect(part.told[0]).toEqual({
-      workspace: "w1",
-      scope: { kind: "revision", revision: "nowhere" },
-      error: expect.stringContaining("nowhere") as string,
+    await part.call("follow", BRANCH);
+    expect(part.told).toMatchObject([{ workspace: "w1", scope: BRANCH, error: expect.any(String) as string }]);
+  });
+
+  it("lists what a base may be chosen from, compares a detached HEAD with it, and finds a comment's lines again", async () => {
+    const folder = repository();
+    git(folder, "tag", "v1");
+    const part = start(folder);
+    const names = async (q: string) => (await part.call<{ name: string }[]>("revisions", q)).map((one) => one.name);
+    expect(await names("")).toEqual(expect.arrayContaining(["main", "v1"]));
+    expect(await names("v1")).toEqual(["v1"]);
+    git(folder, "checkout", "-q", "--detach");
+    await part.call("chooseBase", "v1");
+    writeFileSync(join(folder, "a.txt"), "zero\none\ntwo\n");
+    const { listing } = await part.call<FilesAnswer>("files", BRANCH);
+    const comment = { id: "7", path: "a.txt", side: "new", start: 1, end: 1, quote: " one" };
+    expect(await part.call("locate", BRANCH, listing, [comment, { ...comment, id: "8", quote: " gone" }])).toMatchObject({
+      7: { start: 2, end: 2 },
+      8: { outdated: true },
     });
   });
 
@@ -368,8 +364,7 @@ describe("the machine part", () => {
     expect(await part.call<ReviewState>("state.get")).toEqual(INITIAL_STATE);
     const state: ReviewState = {
       ...INITIAL_STATE,
-      scope: { kind: "revision", revision: "main..." },
-      recent: ["main...", "HEAD~2"],
+      scope: { kind: "uncommitted" },
       list: "paths",
       nextId: 3,
       comments: [
@@ -445,12 +440,12 @@ describe("the machine part", () => {
     // What was kept and is not a state is said, not taken for none.
     part.stored.set(STATE_KEY, { version: 1, list: "tree" });
     await expect(part.call("state.get")).rejects.toThrow(
-      "the review's state: recent must be a list of revisions",
+      "the review's state: comments must be a list",
     );
     // ... and never written over.
     await expect(
       part.call("state.set", state as unknown as Json, INITIAL_STATE as unknown as Json),
-    ).rejects.toThrow("the review's state: recent must be a list of revisions");
+    ).rejects.toThrow("the review's state: comments must be a list");
     expect(part.stored.get(STATE_KEY)).toEqual({ version: 1, list: "tree" });
   });
 });

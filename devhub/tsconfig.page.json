@@ -1,8 +1,9 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "paths": { "/.devhub/parts.js": ["./src/view/parts.d.ts"] }
   },
-  "include": ["test/page.test.ts"],
+  "include": ["src/view", "src/ui/highlight.d.ts", "test/page.test.ts"],
   "exclude": []
 }

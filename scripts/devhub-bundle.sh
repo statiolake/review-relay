@@ -11,7 +11,10 @@ esbuild=$(sed -n 's/.*"esbuild": *"\([^"]*\)".*/\1/p' package.json)
 test -n "$esbuild" || { echo "devhub-bundle: no esbuild in devhub/package.json" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -R build.mjs src "$work/"
-(cd "$work" && npm install --no-save --no-package-lock --silent "esbuild@$esbuild" && node build.mjs)
+# The viewer's highlight.js, which the ui part is bundled with, where build.mjs has it.
+mkdir -p "$work/devhub" "$work/internal/viewer/assets"
+cp -R build.mjs src "$work/devhub/"
+cp -R ../internal/viewer/assets/highlight "$work/internal/viewer/assets/"
+(cd "$work/devhub" && npm install --no-save --no-package-lock --silent "esbuild@$esbuild" && node build.mjs)
 rm -rf dist
-cp -R "$work/dist" dist
+cp -R "$work/devhub/dist" dist

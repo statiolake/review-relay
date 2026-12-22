@@ -1,7 +1,8 @@
-// The extension uses DevHub through `@devhub/api` alone (the design's
-// purity test): no `electron`, nothing of DevHub's `main/` or `model/`,
-// no other package. Node's own modules are a machine part's to use; the
-// `ui` part is a Worker with no Node and no `std/watch`.
+// The extension uses DevHub through `@devhub/api` and, in its page, the parts
+// DevHub serves a frame (`/.devhub/parts.js`) alone: no `electron`, nothing of
+// DevHub's `main/` or `model/`, no other package but the viewer's own copy of
+// highlight.js. Node's own modules are a machine part's to use; the `ui`
+// part is a Worker with no Node and no `std/watch`.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -18,8 +19,18 @@ function sources(directory: string): string[] {
 
 const SPECIFIER = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"']+)["']/gu;
 
+/** What one module alone imports: the page's DevHub parts, and the colours' highlight.js. */
+const FROM_OUTSIDE = new Map([
+  ["/.devhub/parts.js", "view/"],
+  ["highlight.js", "ui/colours.ts"],
+]);
+const allowedIn = (file: string, specifier: string): boolean => {
+  const where = FROM_OUTSIDE.get(specifier);
+  return where !== undefined && relative(SRC, file).startsWith(where);
+};
+
 describe("devhub/src", () => {
-  it("imports only @devhub/api, its std, Node and itself", () => {
+  it("imports only @devhub/api, its std, Node, what the page and the colours need, and itself", () => {
     const foreign: string[] = [];
     for (const file of sources(SRC)) {
       for (const match of readFileSync(file, "utf8").matchAll(SPECIFIER)) {
@@ -28,6 +39,7 @@ describe("devhub/src", () => {
           specifier === "@devhub/api" ||
           /^@devhub\/api\/std\/[a-z]+$/u.test(specifier) ||
           specifier.startsWith("node:") ||
+          allowedIn(file, specifier) ||
           (specifier.startsWith(".") &&
             !relative(SRC, resolve(dirname(file), specifier)).startsWith(".."))
         ) {
@@ -78,6 +90,31 @@ describe("devhub/src", () => {
       if (/\b(?:document|window|devhub)\./u.test(source)) refused.push(`${relative(SRC, file)}: the page's globals`);
     }
     expect(sources(PAGE).length).toBeGreaterThan(0);
+    expect(refused).toEqual([]);
+  });
+
+  it("has the page drawn with DevHub's tokens alone: no colour of its own", () => {
+    const own: string[] = [];
+    const style = readFileSync(join(SRC, "..", "page", "style.css"), "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
+    for (const match of style.matchAll(/#[0-9a-f]{3,8}\b(?=[^{}]*[;}])|\b(?:rgba?|hsla?|oklch|oklab)\([^)]*\)/giu)) own.push(match[0]);
+    expect(own).toEqual([]);
+  });
+
+  it("keeps the page's drawing in the browser: no Node, no part's own code but what both sides say", () => {
+    const VIEW = join(SRC, "view");
+    const refused: string[] = [];
+    for (const file of sources(VIEW)) {
+      for (const match of readFileSync(file, "utf8").matchAll(SPECIFIER)) {
+        const specifier = match[1]!;
+        const local = specifier.startsWith(".") ? relative(SRC, resolve(dirname(file), specifier)) : undefined;
+        const fine =
+          local === undefined
+            ? specifier === "@devhub/api" || specifier === "/.devhub/parts.js"
+            : /^(?:view|page)\//u.test(local) || local === "machine/protocol.js" || local === "ui/frame.js";
+        if (!fine) refused.push(`${relative(SRC, file)}: ${specifier}`);
+      }
+    }
+    expect(sources(VIEW).length).toBeGreaterThan(0);
     expect(refused).toEqual([]);
   });
 });

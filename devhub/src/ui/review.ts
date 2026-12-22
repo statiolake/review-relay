@@ -1,12 +1,11 @@
 /**
- * One Workspace's review page: a web frame drawing the standalone viewer's
- * page (`devhub/page/`), and this, what the frame asks of the Workspace's
+ * One Workspace's review page: a web frame (`src/view/`), and this, what the frame asks of the Workspace's
  * `machine` part, of the Agent beside it and of the Editor (`frame.ts`).
  * The frame holds what is on screen (the file shown, the cursor, folds);
  * this holds the review: the state in `workspace.storage`, the scope's
- * files, the overall comment being written, and sending.
+ * files, what is being written, and sending.
  */
-import type { FrameHandle, Json, Log, Page, Theme } from "@devhub/api";
+import type { FrameHandle, Json, Log, Page } from "@devhub/api";
 import {
   MACHINE,
   STATE_CHANGED,
@@ -14,11 +13,13 @@ import {
   type Comment,
   type ElementComment,
   type FilesAnswer,
+  type Located,
   parseElement,
   type PickedElement,
   type ReviewState,
   type Scope,
 } from "../machine/protocol.js";
+import { coloursOf } from "./colours.js";
 import {
   agentLink,
   FRAME_ID,
@@ -26,8 +27,10 @@ import {
   type Draft,
   type FrameEvent,
   type Hello,
+  type Kept,
   type Layout,
   type Snapshot,
+  type Writing,
 } from "./frame.js";
 import {
   commentMessage,
@@ -53,11 +56,16 @@ export interface ReviewIo {
   chooseAgent(id: string): Promise<void>;
   send(agent: string, text: string): Promise<void>;
   texts(): Texts;
-  /** The theme and the Editor's font (`ui.theme()`). */
-  theme(): Promise<Theme>;
   /** The layout the person chose last, DevHub-wide. */
   layout(): Promise<Layout>;
   setLayout(layout: Layout): Promise<void>;
+  wrap(): Promise<boolean>;
+  setWrap(wrap: boolean): Promise<void>;
+  /** What was being written and where the person was, as the Workspace's storage has them. */
+  writing(): Promise<Writing | undefined>;
+  setWriting(writing: Writing): Promise<void>;
+  place(): Promise<Kept | undefined>;
+  setPlace(place: Kept): Promise<void>;
   /** The Editor's current window (`ui.active()`), if it has one. */
   active(): Promise<EditorAt | undefined>;
   /** Whether the Editor holds `file` with changes not on the disk. */
@@ -78,6 +86,8 @@ export interface ReviewIo {
   pickElement(): Promise<PickedElement | undefined>;
   /** Shows the review's page in its Workspace again (`pages.show`), as after a pick in DevHub's browser. */
   showPage(): Promise<void>;
+  /** A sentence for the person, as DevHub's own notices are. */
+  notify(level: "info" | "warning" | "error", text: string): void;
   readonly log: Log;
 }
 
@@ -126,7 +136,9 @@ export class ReviewPage {
   #loading: Promise<ReviewState> | undefined;
   #files: FilesAnswer | undefined;
   #error: string | undefined;
-  #summary = "";
+  #located: Readonly<Record<string, Located>> = {};
+  /** The changes told of so far: only the last one's comments' lines are taken. */
+  #changedAt = 0;
   /**
    * The element the person picked whose comment is not written yet. The
    * part keeps it, not the frame: DevHub shows its browser for the pick,
@@ -135,6 +147,7 @@ export class ReviewPage {
    */
   #picked: PickedElement | undefined;
   #layout: Layout | undefined;
+  #wrap: boolean | undefined;
   /** The Agent a send goes to: the person's choice while it is in `#agents`, else the one beside. */
   #agent: AgentRef | undefined;
   /** The Workspace's Agents, as last asked. */
@@ -144,8 +157,10 @@ export class ReviewPage {
   #editorSeen: string | undefined;
   /** The changes of the review's state and what is sent of it, one at a time, each on the state the last one left. */
   #changes: Promise<unknown> = Promise.resolve();
-  /** What the frame is writing, by its place. */
-  readonly #drafts = new Map<string, Draft>();
+  /** What the frame is writing, by its place, and the overall comment: read once from the storage, and kept there as they change. */
+  #drafts: Map<string, Draft> | undefined;
+  #summary = "";
+  #writes: Promise<unknown> = Promise.resolve();
 
   constructor(page: Page, io: ReviewIo, root: string) {
     this.#page = page;
@@ -185,11 +200,6 @@ export class ReviewPage {
     this.#page.reveal();
   }
 
-  /** The theme or the Editor's font changed. */
-  async themeChanged(): Promise<void> {
-    this.#post({ type: "theme", theme: await this.#io.theme() });
-  }
-
   /**
    * The review of the Editor's current file at its cursor's line (the
    * palette's "Review: Open Current File", and a show of the page after the
@@ -221,18 +231,41 @@ export class ReviewPage {
     this.#post({ type: "open", path, line });
   }
 
-  /** The machine part's `review.changed` for this Workspace. */
-  changed(changed: Changed): void {
+  /** The machine part's `review.changed` for this Workspace: told once the comments' lines are known too. */
+  async changed(changed: Changed): Promise<void> {
     const state = this.#state;
     if (state === undefined || !sameScope(changed.scope, state.scope)) return;
-    if ("error" in changed) {
-      this.#files = undefined;
-      this.#error = changed.error;
-    } else {
-      this.#files = changed.files;
-      this.#error = undefined;
+    if ("error" in changed) await this.#take(changed.scope, undefined, changed.error);
+    else await this.#take(changed.scope, changed.files, undefined);
+  }
+
+  /** Takes a scope's files as read, or the refusal, with where the comments' lines are in them. */
+  async #take(scope: Scope, files: FilesAnswer | undefined, error: string | undefined): Promise<void> {
+    const at = ++this.#changedAt;
+    const comments = this.#state!.comments;
+    let located: Readonly<Record<string, Located>> = {};
+    if (files !== undefined && comments.length > 0) {
+      try {
+        located = (await this.#io.machine<Json>(
+          MACHINE.locate,
+          scope as unknown as Json,
+          files.listing,
+          comments.map(({ id, path, side, start, end, quote, before, after }) => ({
+            id: String(id), path, side, start, end, quote,
+            ...(before === undefined ? {} : { before }),
+            ...(after === undefined ? {} : { after }),
+          })) as unknown as Json,
+        )) as unknown as Readonly<Record<string, Located>>;
+      } catch (refused: unknown) {
+        // The files are shown all the same, the comments where they were written.
+        this.#fail(new Error(`コメントの行がいまどこにあるか分かりません: ${message(refused)}`));
+      }
     }
-    this.#tellFiles(state.scope);
+    if (at !== this.#changedAt || !sameScope(scope, this.#state!.scope)) return;
+    this.#files = files;
+    this.#error = error;
+    this.#located = located;
+    this.#tellFiles(scope);
   }
 
   // --- the frame ---------------------------------------------------------------
@@ -314,18 +347,23 @@ export class ReviewPage {
       case "scope":
         await this.#setScope(this.#scopeOf(args));
         return null;
-      case "revision":
-        await this.#revision(text(args.revision, "revision"));
-        return null;
-      case "forget": {
-        const revision = text(args.revision, "revision");
-        await this.#edit((now) => ({ ...now, recent: now.recent.filter((one) => one !== revision) }));
-        return null;
-      }
+      case "revisions":
+        return await this.#io.machine<Json>(MACHINE.revisions, text(args.text, "text"));
+      case "colours":
+        return coloursOf(text(args.path, "path"), text(args.text, "text")) as Json;
       case "comment":
         return await this.#comment(args);
       case "draft":
-        this.#draft(args.draft);
+        await this.#draft(args.draft);
+        return null;
+      case "say": {
+        const level = text(args.level, "level");
+        if (level !== "info" && level !== "warning" && level !== "error") throw new Error("level must be info, warning or error");
+        this.#io.notify(level, text(args.text, "text"));
+        return null;
+      }
+      case "place":
+        await this.#io.setPlace(args.place as unknown as Kept);
         return null;
       case "edit": {
         const id = whole(args.id, "id", 1);
@@ -364,11 +402,12 @@ export class ReviewPage {
         await this.#tell();
         return null;
       case "summary":
+        await this.#written();
         this.#summary = text(args.text, "text");
+        await this.#keepWriting();
         return null;
       case "submit":
-        this.#summary = text(args.summary, "summary");
-        return await this.#submit();
+        return await this.#submit(text(args.summary, "summary"));
       case "editor": {
         const file = absoluteIn(this.#root, text(args.path, "path"));
         const line = whole(args.line, "line", 1);
@@ -407,21 +446,24 @@ export class ReviewPage {
 
   async #hello(): Promise<Hello> {
     const snapshot = await this.#snapshotOf();
+    const [drafts, place] = await Promise.all([this.#written(), this.#io.place()]);
     return {
       snapshot,
+      writing: { drafts: [...drafts.values()], summary: this.#summary },
+      place: place ?? null,
       files: this.#files ?? null,
       error: this.#error ?? null,
-      theme: await this.#io.theme(),
+      located: this.#located,
     };
   }
 
   async #snapshotOf(): Promise<Snapshot> {
     const state = await this.#stateRead();
     this.#layout ??= await this.#io.layout();
+    this.#wrap ??= await this.#io.wrap();
     return {
       root: this.#root,
       scope: state.scope,
-      recent: state.recent,
       list: state.list,
       sinceViewed: state.sinceViewed,
       onlyUnviewed: state.onlyUnviewed,
@@ -429,9 +471,8 @@ export class ReviewPage {
       comments: state.comments,
       elements: state.elements,
       picked: this.#picked ?? null,
-      summary: this.#summary,
-      drafts: [...this.#drafts.values()],
       layout: this.#layout,
+      wrap: this.#wrap,
       agents: this.#agents,
       agent:
         this.#agent === undefined
@@ -452,16 +493,16 @@ export class ReviewPage {
   #tellFiles(scope: Scope): void {
     const left = (this.#files?.files ?? []).filter(toView).length;
     this.#page.setBadge(left === 0 ? undefined : left);
-    this.#post({ type: "files", scope, files: this.#files ?? null, error: this.#error ?? null });
+    this.#post({ type: "files", scope, files: this.#files ?? null, error: this.#error ?? null, located: this.#located });
   }
 
   #fail(error: unknown): void {
     this.#io.log.error(message(error));
-    this.#say(message(error));
+    this.#io.notify("error", message(error));
   }
 
   #say(notice: string): void {
-    this.#post({ type: "notice", text: notice });
+    this.#io.notify("warning", notice);
   }
 
   // --- the review ----------------------------------------------------------------
@@ -527,59 +568,61 @@ export class ReviewPage {
         this.#layout = value;
         await this.#tell();
         break;
+      case "wrap":
+        if (typeof value !== "boolean") throw new Error("wrap must be true or false");
+        await this.#io.setWrap(value);
+        this.#wrap = value;
+        await this.#tell();
+        break;
       default:
         throw new Error(`the review has no setting "${name}"`);
     }
   }
 
   /** Keeps what the frame is writing at a place; with no text, lets go of it. */
-  #draft(value: Json | undefined): void {
+  async #draft(value: Json | undefined): Promise<void> {
     const draft = value as unknown as Draft | null | undefined;
     if (typeof draft?.text !== "string" || typeof draft.place !== "object") throw new Error("draft must be a place and its text");
     const { place } = draft;
     const key = JSON.stringify(place.kind === "element" ? place.kind : place);
-    if (draft.text === "") this.#drafts.delete(key);
-    else this.#drafts.set(key, draft);
+    const drafts = await this.#written();
+    if (draft.text === "") drafts.delete(key);
+    else drafts.set(key, draft);
+    await this.#keepWriting();
+  }
+
+  /** What was being written when the page was last open, read once. */
+  async #written(): Promise<Map<string, Draft>> {
+    if (this.#drafts !== undefined) return this.#drafts;
+    const kept = await this.#io.writing();
+    if (this.#drafts === undefined) {
+      this.#drafts = new Map(kept?.drafts.map((draft) => [JSON.stringify(draft.place.kind === "element" ? "element" : draft.place), draft]));
+      this.#summary = kept?.summary ?? "";
+    }
+    return this.#drafts;
+  }
+
+  /** Keeps what is being written as it is now, one write after another. */
+  async #keepWriting(): Promise<void> {
+    const writing: Writing = { drafts: [...(await this.#written()).values()], summary: this.#summary };
+    const kept = this.#writes.then(() => this.#io.setWriting(writing));
+    this.#writes = kept.catch(() => undefined);
+    await kept;
   }
 
   #scopeOf(args: Readonly<Record<string, Json>>): Scope {
     const kind = args.kind;
     if (kind === "branch" || kind === "uncommitted") return { kind };
-    if (kind === "revision") return { kind, revision: text(args.revision, "revision") };
-    throw new Error("scope must be branch, uncommitted or revision");
+    throw new Error("scope must be branch or uncommitted");
   }
 
-  /** Takes `scope`, and follows it: what was read of it before (`files`) is told at once. */
-  async #setScope(scope: Scope, recent?: readonly string[], files?: FilesAnswer): Promise<void> {
-    await this.#edit((state) => ({ ...state, scope, recent: recent ?? state.recent }));
-    this.#files = files;
+  /** Takes `scope`, and follows it. */
+  async #setScope(scope: Scope): Promise<void> {
+    await this.#edit((state) => ({ ...state, scope }));
+    this.#files = undefined;
     this.#error = undefined;
-    if (files !== undefined) this.#tellFiles(scope);
     if (this.#shown) await this.#io.machine(MACHINE.follow, scope as unknown as Json);
     else await this.#reread();
-  }
-
-  /**
-   * A base the person wrote. It is read before it is taken: one the core
-   * refuses (no such branch) is refused where it was written, and the review
-   * stays as it is.
-   */
-  async #revision(written: string): Promise<void> {
-    const state = this.#state!;
-    const revision = written.trim();
-    if (revision === "") throw new Error("ブランチ名かリビジョンを書いてください。");
-    const scope: Scope = { kind: "revision", revision };
-    let files: FilesAnswer;
-    try {
-      files = (await this.#io.machine<Json>(MACHINE.files, scope as unknown as Json)) as unknown as FilesAnswer;
-    } catch (error: unknown) {
-      throw new Error(`「${revision}」とは比べられません: ${message(error)}`);
-    }
-    await this.#setScope(
-      scope,
-      [revision, ...state.recent.filter((one) => one !== revision)].slice(0, 10),
-      files,
-    );
   }
 
   /** Has the scope's files read again: told (`changed`) while the page is shown and follows them, else read here. */
@@ -596,11 +639,8 @@ export class ReviewPage {
     } catch (error: unknown) {
       refused = message(error);
     }
-    // Another scope was chosen meanwhile: its own files are told.
-    if (!sameScope(scope, this.#state!.scope)) return;
-    this.#files = files;
-    this.#error = refused;
-    this.#tellFiles(scope);
+    // Another scope chosen meanwhile has its own files told.
+    if (sameScope(scope, this.#state!.scope)) await this.#take(scope, files, refused);
   }
 
   /**
@@ -617,6 +657,8 @@ export class ReviewPage {
       start,
       end: whole(args.end, "end", start),
       quote: text(args.quote, "quote"),
+      ...(Array.isArray(args.before) ? { before: args.before.map((line) => text(line, "before")) } : {}),
+      ...(Array.isArray(args.after) ? { after: args.after.map((line) => text(line, "after")) } : {}),
       body: text(args.body, "body"),
       kind: args.kind === "question" ? "question" : "comment",
     } as const;
@@ -637,7 +679,12 @@ export class ReviewPage {
   /** Sends to the Agent a send goes to now, and answers its name. */
   async #send(message: () => string): Promise<string> {
     const agent = await this.#recipient();
-    await this.#io.send(agent.id, message());
+    const words = message();
+    try {
+      await this.#io.send(agent.id, words);
+    } catch (refused: unknown) {
+      throw new Error(`${agent.name} に送れませんでした: ${refused instanceof Error ? refused.message : String(refused)}`, { cause: refused });
+    }
     return agent.name;
   }
 
@@ -716,21 +763,32 @@ export class ReviewPage {
   }
 
   /** The review: the overall comment and every pending comment, sent as one message. Answers the Agent's name. */
-  async #submit(): Promise<Json> {
+  async #submit(summary: string): Promise<Json> {
+    await this.#written();
+    this.#summary = summary;
     return await this.#inTurn(async (state) => {
-      const summary = this.#summary;
-      const pending = state.comments.filter((one) => one.state === "pending");
+      // Said at the lines they are at now: that is what the Agent opens.
+      const pending = state.comments
+        .filter((one) => one.state === "pending")
+        .map((one) => {
+          const at = this.#located[String(one.id)];
+          return at === undefined ? one : { ...one, start: at.start, end: at.end };
+        });
+      const outdated = new Set(pending.filter((one) => this.#located[String(one.id)]?.outdated).map((one) => one.id));
       const elements = state.elements.filter((one) => one.state === "pending");
       if (pending.length === 0 && elements.length === 0 && summary.trim() === "") {
         throw new Error("送るコメントがありません。");
       }
-      const to = await this.#send(() => submittedMessage(this.#io.texts(), this.#root, summary, pending, elements));
+      const to = await this.#send(() => submittedMessage(this.#io.texts(), this.#root, summary, pending, elements, outdated));
       const sentAt = Date.now();
       const sent = <T extends Comment | ElementComment>(one: T): T =>
         one.state === "pending" ? { ...one, state: "sent", sentAt } : one;
       await this.#save({ ...state, comments: state.comments.map(sent), elements: state.elements.map(sent) });
       // Written on while it was sent: that is not sent.
-      if (this.#summary === summary) this.#summary = "";
+      if (this.#summary === summary) {
+        this.#summary = "";
+        await this.#keepWriting();
+      }
       await this.#tell();
       return to;
     });

@@ -1,12 +1,12 @@
 /**
  * Review's `ui` part: a Worker with no Node, one for every Workspace's
- * page. Each page is a web frame (`devhub/page/`) and a `ReviewPage` over
+ * page. Each page is a web frame (`src/view/`) and a `ReviewPage` over
  * its Workspace's `machine` part (`part("machine", { workspace })`), which
  * tells it of changes with `review.changed` while the page is shown.
  */
 import type { ExtensionContext, Json, PartModule } from "@devhub/api";
 import { MACHINE, UI, type Changed } from "../machine/protocol.js";
-import { AGENT_KEY, LAYOUT_KEY, type Layout } from "./frame.js";
+import { AGENT_KEY, LAYOUT_KEY, PLACE_KEY, WRAP_KEY, WRITING_KEY, type Kept, type Layout, type Writing } from "./frame.js";
 import type { Texts } from "./lines.js";
 import { relativeTo, type EditorAt } from "./navigate.js";
 import { ReviewPage } from "./review.js";
@@ -17,17 +17,7 @@ const part: PartModule = {
     ctx.handle(UI.changed, async (value) => {
       const changed = value as unknown as Changed;
       // A Workspace whose page is closed has nothing to draw it on.
-      pages.get(changed.workspace)?.changed(changed);
-    });
-    // The theme or the Editor's font: every page's frame wears it.
-    ctx.ui.onDidChangeTheme(() => {
-      for (const review of pages.values()) {
-        review.themeChanged().catch((error: unknown) => {
-          ctx.log.error(
-            `the review's frame did not get the theme: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        });
-      }
+      await pages.get(changed.workspace)?.changed(changed);
     });
     // The palette's "Review: Open Current File" (manifest `command.palette`): the
     // review of the Editor's current file at its cursor (`ui.active`).
@@ -79,6 +69,10 @@ const part: PartModule = {
       readonly list?: (workspace: string) => Promise<readonly { id: string; name: string }[]>;
     };
     ctx.pages.onOpen((page, workspace) => {
+      const kept = async <T extends Json>(key: string): Promise<T | undefined> =>
+        (await ctx.workspaces.get(workspace.id)).storage.get<T>(key);
+      const keep = async (key: string, value: unknown): Promise<void> =>
+        (await ctx.workspaces.get(workspace.id)).storage.set(key, value as Json);
       const machine = ctx.part("machine", { workspace: workspace.id });
       const review = new ReviewPage(
         page,
@@ -94,14 +88,17 @@ const part: PartModule = {
             return beside === undefined ? [] : [beside];
           },
           chosenAgent: async () => {
-            const kept = await (await ctx.workspaces.get(workspace.id)).storage.get<string>(AGENT_KEY);
-            if (kept !== undefined && typeof kept !== "string")
-              throw new Error(`the Agent chosen for the review is kept as ${JSON.stringify(kept)}, not an id`);
-            return kept;
+            const id = await kept<string>(AGENT_KEY);
+            if (id !== undefined && typeof id !== "string")
+              throw new Error(`the Agent chosen for the review is kept as ${JSON.stringify(id)}, not an id`);
+            return id;
           },
-          chooseAgent: async (id) => (await ctx.workspaces.get(workspace.id)).storage.set(AGENT_KEY, id),
+          chooseAgent: (id) => keep(AGENT_KEY, id),
+          writing: async () => (await kept<Json>(WRITING_KEY)) as unknown as Writing | undefined,
+          setWriting: (writing) => keep(WRITING_KEY, writing),
+          place: async () => (await kept<Json>(PLACE_KEY)) as unknown as Kept | undefined,
+          setPlace: (place) => keep(PLACE_KEY, place),
           send: (agent, text) => ctx.agents.send(agent, text),
-          theme: () => ctx.ui.theme(),
           layout: async () => {
             const kept = await ctx.storage.get<Layout>(LAYOUT_KEY);
             if (kept !== undefined && kept !== "inline" && kept !== "split")
@@ -109,6 +106,8 @@ const part: PartModule = {
             return kept ?? "split";
           },
           setLayout: (layout) => ctx.storage.set(LAYOUT_KEY, layout),
+          wrap: async () => (await ctx.storage.get<boolean>(WRAP_KEY)) === true,
+          setWrap: (wrap) => ctx.storage.set(WRAP_KEY, wrap),
           texts: (): Texts => ({
             review_comment: ctx.settings.get<string>("review_comment"),
             review_submitted: ctx.settings.get<string>("review_submitted"),
@@ -136,6 +135,7 @@ const part: PartModule = {
           openLink,
           pickElement: () => ctx.browser.pickElement(workspace.id),
           showPage: () => ctx.pages.show(workspace.id),
+          notify: (level, text) => ctx.ui.notify(level, text),
           log: ctx.log,
         },
         workspace.folder,

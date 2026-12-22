@@ -11,8 +11,8 @@
  * empty. A loader's work: nothing else reads this key.
  *
  * - A path whose blob git no longer has is skipped by the core, and logged.
- * - A diff the core refuses (a 4xx: a revision that no longer resolves) is
- *   dropped, and logged with its marks: reading again would not mend it.
+ * - A diff of a revision, which no review is of, and one the core refuses (a
+ *   4xx) are dropped, and logged with its marks: reading again would not mend it.
  * - Anything else (the core not answering, a 5xx) keeps the diff for the
  *   next start, logged.
  */
@@ -34,7 +34,7 @@ interface Import {
   readonly diffs: readonly ImportDiff[];
 }
 
-function parseImport(value: unknown): Import {
+function parseImport(value: unknown, log: Log): Import {
   const given = value as { version?: unknown; ref?: unknown; diffs?: unknown } | null;
   if (
     typeof given !== "object" ||
@@ -44,8 +44,13 @@ function parseImport(value: unknown): Import {
     !Array.isArray(given.diffs)
   )
     throw new Error(`${IMPORT_KEY} is not { version: 1, ref, diffs }: ${JSON.stringify(value)}`);
-  const diffs = given.diffs.map((diff: unknown, index) => {
+  const diffs = given.diffs.flatMap((diff: unknown, index) => {
     const one = diff as { scope?: unknown; marks?: unknown } | null;
+    const kind = (one?.scope as { kind?: unknown } | null | undefined)?.kind;
+    if (kind === "revision") {
+      log.error(`DevHub's viewed marks of ${JSON.stringify(one!.scope)} are dropped, as no review is of a revision: ${JSON.stringify(one!.marks)}`);
+      return [];
+    }
     const marks = one?.marks;
     if (
       typeof marks !== "object" ||
@@ -54,10 +59,10 @@ function parseImport(value: unknown): Import {
       Object.values(marks).some((blob) => typeof blob !== "string")
     )
       throw new Error(`${IMPORT_KEY}.diffs[${String(index)}].marks must be { path: blob }`);
-    return {
+    return [{
       scope: parseScope(one?.scope, `${IMPORT_KEY}.diffs[${String(index)}].scope`),
       marks: marks as Record<string, string>,
-    };
+    }];
   });
   return { version: 1, ref: given.ref, diffs };
 }
@@ -73,7 +78,7 @@ export interface ImportPorts {
 export async function importFromDevHub(ports: ImportPorts): Promise<boolean> {
   const kept = await ports.storage.get(IMPORT_KEY);
   if (kept === undefined) return false;
-  const given = parseImport(kept);
+  const given = parseImport(kept, ports.log);
   if (given.diffs.length === 0) return false;
   const again: ImportDiff[] = [];
   let imported = false;

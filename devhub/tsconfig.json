@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022"],
+    "lib": ["ES2023"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "types": ["node"],
@@ -14,7 +14,7 @@
     "noEmit": true
   },
   "include": ["src", "test", "vitest.config.ts"],
-  // The page's test runs code in a browser too: checked with the DOM's types
-  // by tsconfig.page.json, kept away from the parts (a ui part has no DOM).
-  "exclude": ["test/page.test.ts"]
+  // The page and its test run in a browser: checked with the DOM's types by
+  // tsconfig.page.json, kept away from the parts (a ui part has no DOM).
+  "exclude": ["src/view", "test/page.test.ts"]
 }

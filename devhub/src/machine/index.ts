@@ -16,6 +16,7 @@ import {
   type Changed,
   type FilesAnswer,
   type ImportAnswer,
+  type Located,
   type Mark,
   type Scope,
 } from "./protocol.js";
@@ -136,6 +137,16 @@ export function activate(ctx: ExtensionContext): void {
   ctx.handle(MACHINE.chooseBase, async (base) => {
     if (typeof base !== "string") throw new Error("the base must be a branch's name, or empty for the automatic one");
     await follower.during(() => core.request("PUT", "/v1/base", { base }));
+  });
+  ctx.handle(MACHINE.revisions, async (written) => {
+    if (typeof written !== "string") throw new Error("what the revisions' names hold must be a text");
+    const { revisions } = (await core.request("GET", `/v1/revisions?${new URLSearchParams({ q: written }).toString()}`)) as { revisions: Json };
+    return revisions;
+  });
+  ctx.handle(MACHINE.locate, async (scope, listing, comments) => {
+    const path = scopedPath("/v1/locate", parseScope(scope), listed(listing));
+    const answer = (await core.request("POST", path, { comments })) as { comments: readonly (Located & { id: string })[] };
+    return Object.fromEntries(answer.comments.map(({ id, ...lines }) => [id, lines])) as unknown as Json;
   });
   const importMarks = async (scope: Scope, given: Json): Promise<ImportAnswer> =>
     (await core.request("POST", scopedPath("/v1/reviewed/import", scope), {

@@ -11,8 +11,10 @@ import type {
   DiffInfo,
   ElementComment,
   FilesAnswer,
+  Located,
   PickedElement,
   ReviewFile,
+  Revision,
   Scope,
   ViewAnswer,
 } from "../machine/protocol.js";
@@ -39,6 +41,8 @@ export interface Shown {
   readonly diff: DiffInfo | null;
   readonly operation: string;
   readonly error: string | null;
+  /** Where the comments' lines are in these files, by the comments' ids (`placed`). */
+  readonly located: Readonly<Record<string, Located>>;
   /** The scope's files are not read yet. */
   readonly unread: boolean;
   /** The requests out, by name: what to draw as being done. */
@@ -55,8 +59,10 @@ interface Out {
   readonly change: Change;
 }
 
-export const scopeKey = (scope: Scope): string =>
-  scope.kind === "revision" ? `revision ${scope.revision}` : scope.kind;
+/** A comment at the lines it is on now; one written since the files were read is where it was written. */
+export function placed(comment: CommentShown, located: Shown["located"]): CommentShown & { readonly outdated?: boolean } {
+  return { ...comment, ...located[String(comment.id)] };
+}
 
 const asJson = (value: unknown): Json => value as Json;
 
@@ -85,10 +91,9 @@ export class Review {
 
   hello(hello: Hello): void {
     this.#snapshot = hello.snapshot;
-    this.drafts.take(hello.snapshot.drafts);
-    if (hello.files !== null || hello.error !== null) {
-      this.#known.set(scopeKey(hello.snapshot.scope), { files: hello.files, error: hello.error });
-    }
+    this.drafts.take(hello.writing.drafts);
+    const { files, error, located } = hello;
+    if (files !== null || error !== null) this.#known.set(hello.snapshot.scope.kind, { files, error, located });
     this.#told();
   }
 
@@ -97,8 +102,8 @@ export class Review {
     this.#told();
   }
 
-  files({ scope, files, error }: FilesTold): void {
-    this.#known.set(scopeKey(scope), { files, error });
+  files({ scope, files, error, located }: FilesTold): void {
+    this.#known.set(scope.kind, { files, error, located });
     this.#told();
   }
 
@@ -122,6 +127,7 @@ export class Review {
       diff: null,
       operation: "",
       error: null,
+      located: {},
       unread: true,
       busy: new Set([...this.#out].map((one) => one.op)),
       choosing: null,
@@ -131,18 +137,19 @@ export class Review {
   }
 
   #answer(shown: Shown): FilesAnswer | null {
-    return this.#known.get(scopeKey(shown.snapshot.scope))?.files ?? null;
+    return this.#known.get(shown.snapshot.scope.kind)?.files ?? null;
   }
 
   /** `shown` with its scope's files as known: read before in another moment, they are shown until they are read again. */
   #in(shown: Shown): Shown {
-    const known = this.#known.get(scopeKey(shown.snapshot.scope));
+    const known = this.#known.get(shown.snapshot.scope.kind);
     return {
       ...shown,
       files: known?.files?.files ?? [],
       diff: known?.files?.diff ?? null,
       operation: known?.files?.operation ?? "",
       error: known?.error ?? null,
+      located: known?.located ?? {},
       unread: known === undefined,
     };
   }
@@ -170,7 +177,7 @@ export class Review {
     return [...this.#out].some((one) => one.op === op);
   }
 
-  async set(name: "list" | "mode" | "onlyUnviewed" | "sinceViewed" | "layout", value: string | boolean): Promise<void> {
+  async set(name: "list" | "mode" | "onlyUnviewed" | "sinceViewed" | "layout" | "wrap", value: string | boolean): Promise<void> {
     await this.#do("set", { name, value }, (shown) => ({
       ...shown,
       snapshot: { ...shown.snapshot, [name]: value } as Shown["snapshot"] & { layout: Layout },
@@ -183,20 +190,13 @@ export class Review {
     );
   }
 
-  /** The revision the person wrote; rejects, the review as it was, when it is none. */
-  async revision(revision: string): Promise<void> {
-    if (!this.busy("revision")) await this.#do("revision", { revision });
-  }
-
-  async forget(revision: string): Promise<void> {
-    await this.#do("forget", { revision }, (shown) => ({
-      ...shown,
-      snapshot: { ...shown.snapshot, recent: shown.snapshot.recent.filter((one) => one !== revision) },
-    }));
-  }
-
   async chooseBase(base: string): Promise<void> {
     await this.#do("chooseBase", { base }, (shown) => ({ ...shown, choosing: base }));
+  }
+
+  /** The branches, tags and commits to choose a base from, by what their names hold. */
+  async revisions(text: string): Promise<readonly Revision[]> {
+    return (await this.#ask("revisions", { text })) as unknown as readonly Revision[];
   }
 
   async reread(): Promise<void> {
@@ -227,7 +227,7 @@ export class Review {
 
   /** `shown` with its files marked, or not, as `mark` says; `undefined` leaves one as it is. */
   #viewed(shown: Shown, scope: Scope, mark: (file: ReviewFile) => boolean | undefined): Shown {
-    if (scopeKey(shown.snapshot.scope) !== scopeKey(scope)) return shown;
+    if (shown.snapshot.scope.kind !== scope.kind) return shown;
     return {
       ...shown,
       files: shown.files.map((file) => {
@@ -288,7 +288,7 @@ export class Review {
     const { path, ask: kind } = place;
     const range = this.#range(place, view);
     return () =>
-      this.#do("comment", { path, body, kind, ...range }, (shown) => ({
+      this.#do("comment", { path, body, kind, ...(asJson(range) as Record<string, Json>) }, (shown) => ({
         ...shown,
         comments: kept(shown) ? shown.comments : [...shown.comments, { ...onItsWay, path, kind, ...range }],
       }));
@@ -308,7 +308,8 @@ export class Review {
     if (same === undefined) {
       throw new Error(`${place.path} の ${String(place.start)}–${String(place.end)} 行は、いまの差分にありません。`);
     }
-    return { side: same.side, start: same.start, end: same.end, quote: same.quote };
+    const { side, start, end, quote, before, after } = same;
+    return { side, start, end, quote, ...(before && { before }), ...(after && { after }) };
   }
 
   async remove(id: number): Promise<void> {
@@ -376,7 +377,19 @@ export class Review {
   /** What the file's view is of now: another key is another view. */
   viewKey(path: string): string {
     const { scope } = this.shown.snapshot;
-    return viewKey(this.#answer(this.shown), scopeKey(scope), path, this.file(path), this.full(path));
+    return viewKey(this.#answer(this.shown), scope.kind, path, this.file(path), this.full(path));
+  }
+
+  /**
+   * The file's content and what it is compared with, as the diff has them
+   * now: another one is news. How much of it is drawn (`full`), and whether
+   * it is viewed, are the person's to change and are not in it.
+   */
+  contentKey(path: string): string {
+    const file = this.file(path);
+    const diff = this.#answer(this.shown)?.diff;
+    const { kind } = this.shown.snapshot.scope;
+    return JSON.stringify(file === undefined ? [kind] : [diff?.args, diff?.base?.commit, file.status, file.oldPath, file.hash]);
   }
 
   /** The file's view as it is now, if it was read. */

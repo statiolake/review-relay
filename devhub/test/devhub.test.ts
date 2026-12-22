@@ -56,8 +56,10 @@ describe("DevHub's converted state", () => {
         },
       ],
     };
-    // It has no comments on elements, which came after it: read as none.
-    expect(parseState(written)).toEqual({ ...written, elements: [] });
+    // A review is of the branch, compared with a base the core keeps, or of
+    // what is not committed; and it has no comments on elements: read as none.
+    const { recent: _, ...kept } = written;
+    expect(parseState(written)).toEqual({ ...kept, scope: { kind: "branch" }, elements: [] });
   });
 });
 
@@ -90,16 +92,18 @@ describe("DevHub's viewed marks, imported once", () => {
     expect(imported).toBe(true);
     expect(asked).toEqual([
       [{ kind: "branch" }, { "a.ts": BLOB, "gone.ts": "-" }],
-      [{ kind: "revision", revision: "main..." }, { "b.ts": BLOB }],
     ]);
     expect(kept.kept.get(IMPORT_KEY)).toEqual({ version: 1, ref: REF, diffs: [] });
+    expect(logged.lines).toContain(
+      `error DevHub's viewed marks of {"kind":"revision","revision":"main..."} are dropped, as no review is of a revision: {"b.ts":"${BLOB}"}`,
+    );
     expect(logged.lines).toContain(
       `error DevHub's viewed mark of a.ts in {"kind":"branch"} is dropped: git has no blob`,
     );
   });
 
   it("drops a diff the core refuses, and keeps one it could not answer", async () => {
-    const refused = { scope: { kind: "revision", revision: "gone" }, marks: { "a.ts": BLOB } };
+    const refused = { scope: { kind: "branch" }, marks: { "a.ts": BLOB } };
     const later = { scope: { kind: "uncommitted" }, marks: { "b.ts": BLOB } };
     const kept = storage({ [IMPORT_KEY]: { version: 1, ref: REF, diffs: [refused, later] } });
     const logged = log();
@@ -107,15 +111,15 @@ describe("DevHub's viewed marks, imported once", () => {
       storage: kept,
       importMarks: (scope) =>
         Promise.reject(
-          scope.kind === "revision"
-            ? new CoreError(400, "unknown revision gone")
+          scope.kind === "branch"
+            ? new CoreError(400, "there is no base")
             : new Error("the core exited"),
         ),
       log: logged,
     });
     expect(kept.kept.get(IMPORT_KEY)).toEqual({ version: 1, ref: REF, diffs: [later] });
     expect(logged.lines).toEqual([
-      `error DevHub's viewed marks of {"kind":"revision","revision":"gone"} are dropped, as the core refuses the diff (unknown revision gone): {"a.ts":"${BLOB}"}`,
+      `error DevHub's viewed marks of {"kind":"branch"} are dropped, as the core refuses the diff (there is no base): {"a.ts":"${BLOB}"}`,
       `error DevHub's viewed marks of {"kind":"uncommitted"} are not imported yet (the core exited); tried again at the next start`,
     ]);
   });

@@ -47,6 +47,7 @@ export function baseSaid(diff: DiffInfo | null, choosing: string | null): BaseSa
     commit: base.commit.slice(0, 7),
     why,
     notes: [
+      ...(base.guess ? ["履歴だけから選んだ基準です。違うときは、ほかの基準を選んでください。"] : []),
       ...(base.rewritten ? [`${base.name} は分かれたあとに書き換えられています。分かれたときのコミットと比べています。`] : []),
       ...(base.doubt ? [said(base.doubt)] : []),
       ...(base.asking ? ["GitHub に PR のベースを確かめています…"] : []),

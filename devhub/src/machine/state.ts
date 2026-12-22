@@ -1,8 +1,7 @@
 /**
  * The front-end's state of one Workspace, kept in `workspace.storage`
  * under `review` (per folder and machine, on the Mac), as DevHub's
- * `review.json` kept it: the scope, the revisions written, the toggles and
- * the comments. The marks are the core's, on the machine.
+ * `review.json` kept it: the scope, the toggles and the comments. The marks are the core's, on the machine.
  *
  * What is read is checked: a value that is not a `ReviewState` is an error
  * naming what is wrong, never taken for an empty one.
@@ -19,13 +18,9 @@ import {
 
 export const STATE_KEY = "review";
 
-/** How many revisions written are kept. */
-export const RECENT_KEPT = 10;
-
 export const INITIAL_STATE: ReviewState = {
   version: 1,
   scope: { kind: "branch" },
-  recent: [],
   list: "tree",
   sinceViewed: true,
   onlyUnviewed: false,
@@ -69,6 +64,11 @@ function text(value: unknown, what: string): string {
   return value;
 }
 
+function lines(value: unknown, what: string): readonly string[] {
+  if (!Array.isArray(value)) fail(what, "a list of lines");
+  return value.map((line, index) => text(line, `${what}[${String(index)}]`));
+}
+
 function comment(value: unknown, what: string): Comment {
   const c = record(value, what);
   const start = count(c.start, `${what}.start`, 1);
@@ -80,6 +80,8 @@ function comment(value: unknown, what: string): Comment {
     start,
     end,
     quote: text(c.quote, `${what}.quote`),
+    ...(c.before === undefined ? {} : { before: lines(c.before, `${what}.before`) }),
+    ...(c.after === undefined ? {} : { after: lines(c.after, `${what}.after`) }),
     body: text(c.body, `${what}.body`),
     kind: oneOf(c.kind, `${what}.kind`, ["comment", "question"]),
     state: oneOf(c.state, `${what}.state`, ["pending", "sent"]),
@@ -102,7 +104,6 @@ function elementComment(value: unknown, what: string): ElementComment {
 export function parseState(value: unknown): ReviewState {
   const s = record(value, "the value");
   if (s.version !== 1) fail("version", "1");
-  if (!Array.isArray(s.recent)) fail("recent", "a list of revisions");
   if (!Array.isArray(s.comments)) fail("comments", "a list");
   const comments = s.comments.map((c, index) => comment(c, `comments[${String(index)}]`));
   // A state kept before comments on elements were is one with none.
@@ -119,10 +120,12 @@ export function parseState(value: unknown): ReviewState {
   }
   return {
     version: 1,
-    scope: parseScope(s.scope, "the review's state: scope"),
-    recent: s.recent
-      .map((r, index) => text(r, `recent[${String(index)}]`))
-      .slice(0, RECENT_KEPT),
+    // One kept with a revision as its scope is the branch's: what it is
+    // compared with is the branch's base, the core's to keep.
+    scope:
+      (s.scope as { kind?: unknown } | null)?.kind === "revision"
+        ? { kind: "branch" }
+        : parseScope(s.scope, "the review's state: scope"),
     list: oneOf(s.list, "list", ["tree", "paths"]),
     sinceViewed: boolean(s.sinceViewed, "sinceViewed"),
     onlyUnviewed: boolean(s.onlyUnviewed, "onlyUnviewed"),

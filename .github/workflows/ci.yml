@@ -75,4 +75,4 @@ jobs:
         with:
           node-version: 22
       - run: scripts/devhub-bundle.sh
-      - run: node --check devhub/page/app.js
+      - run: node --check --input-type=module < devhub/dist/page/page.js

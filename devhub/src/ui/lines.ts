@@ -5,13 +5,11 @@
  */
 import type { Comment, ElementComment, ReviewFile, Scope, ViewLine } from "../machine/protocol.js";
 
-/** What a comment is on: a side and its numbers, and the lines quoted as a diff. */
-export interface Range {
-  readonly side: "new" | "old";
-  readonly start: number;
-  readonly end: number;
-  readonly quote: string;
-}
+/** What a comment is on: a side and its numbers, the lines quoted as a diff, and the lines of that side around them. */
+export type Range = Pick<Comment, "side" | "start" | "end" | "quote" | "before" | "after">;
+
+/** How many lines around a comment's are kept with it (`Comment.before`). */
+const AROUND = 3;
 
 /** The lines from `from` to `to` (either order): on the new side when any of them has a new number. */
 export function rangeOf(lines: readonly ViewLine[], from: number, to: number): Range {
@@ -20,10 +18,17 @@ export function rangeOf(lines: readonly ViewLine[], from: number, to: number): R
   const picked = lines.slice(low, high + 1);
   if (picked.length === 0) throw new Error("no lines are chosen");
   const quote = picked.map((line) => `${line.k}${line.t}`).join("\n");
-  const onNew = picked.flatMap((line) => (line.n === undefined ? [] : [line.n]));
-  if (onNew.length > 0) return { side: "new", start: onNew[0]!, end: onNew.at(-1)!, quote };
-  const onOld = picked.flatMap((line) => (line.o === undefined ? [] : [line.o]));
-  return { side: "old", start: onOld[0]!, end: onOld.at(-1)!, quote };
+  const side = picked.some((line) => line.n !== undefined) ? "new" : "old";
+  const on = side === "new" ? "n" : "o";
+  const numbers = picked.flatMap((line) => line[on] ?? []);
+  const texts = (from: number, by: 1 | -1): string[] => {
+    const found: string[] = [];
+    for (let i = from; found.length < AROUND && lines[i] !== undefined; i += by) {
+      if (lines[i]![on] !== undefined) found.push(lines[i]!.t);
+    }
+    return by === 1 ? found : found.reverse();
+  };
+  return { side, start: numbers[0]!, end: numbers.at(-1)!, quote, before: texts(low - 1, -1), after: texts(high + 1, 1) };
 }
 
 export function rangeLabel(comment: Pick<Comment, "path" | "side" | "start" | "end">): string {
@@ -35,10 +40,10 @@ export function rangeLabel(comment: Pick<Comment, "path" | "side" | "start" | "e
 }
 
 /** One comment as the message carries it: its range, the lines quoted as a diff, what was said. */
-export function commentText(comment: Comment): string {
+export function commentText(comment: Comment, outdated = false): string {
   const fence = comment.quote.includes("```") ? "````" : "```";
   return [
-    `- ${rangeLabel(comment)}`,
+    `- ${rangeLabel(comment)}${outdated ? " (書いたあとに変わった行)" : ""}`,
     `${fence}diff`,
     comment.quote,
     fence,
@@ -87,20 +92,21 @@ export function elementMessage(texts: Texts, root: string, comment: ElementComme
   return fill(texts.review_comment, { ROOT: root, COMMENT: elementText(comment) });
 }
 
-/** The review: its summary and every pending comment in it, those on lines, then those on elements. */
+/** The review: its summary and every pending comment in it, those on lines (at `outdated`, the ones whose lines are gone), then those on elements. */
 export function submittedMessage(
   texts: Texts,
   root: string,
   summary: string,
   comments: readonly Comment[],
   elements: readonly ElementComment[],
+  outdated: ReadonlySet<number> = new Set(),
 ): string {
   const said = summary.trim();
   return fill(texts.review_submitted, {
     ROOT: root,
     COUNT: String(comments.length + elements.length),
     SUMMARY: said === "" ? "" : `${said}\n\n`,
-    COMMENTS: [...comments.map(commentText), ...elements.map(elementText)].join("\n\n"),
+    COMMENTS: [...comments.map((one) => commentText(one, outdated.has(one.id))), ...elements.map(elementText)].join("\n\n"),
   });
 }
 
@@ -110,8 +116,5 @@ export function toView(file: ReviewFile): boolean {
 }
 
 export function sameScope(a: Scope, b: Scope): boolean {
-  return (
-    a.kind === b.kind &&
-    (a.kind !== "revision" || (b.kind === "revision" && a.revision === b.revision))
-  );
+  return a.kind === b.kind;
 }

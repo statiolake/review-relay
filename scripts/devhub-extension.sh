@@ -2,8 +2,8 @@
 # Packs DevHub's extension (devhub/) into FILE (default:
 # devhub-extension.tgz): its manifest, its built parts (devhub/dist/, from
 # the esbuild-only bundle, scripts/devhub-bundle.sh: no @devhub/api, no token),
-# its web frame's page (devhub/page/, its model.js from the bundle too, with the viewer's vendored highlight.js,
-# internal/viewer/assets/highlight/, the one copy of it) and the core
+# its web frame's page (devhub/page/, its page.js from the bundle too), the
+# license of the viewer's highlight.js, which the ui part is bundled with, and the core
 # prebuilt for darwin and linux, amd64 and arm64 (bin/<os>-<arch>/review-relay, scripts/build-bins.sh), so
 # a host needs no Go. DevHub pins the release's asset by its sha256.
 set -eu
@@ -19,7 +19,7 @@ cp -R devhub/dist "$stage/dist"
 cp -R devhub/page "$stage/page"
 mv "$stage/dist/page/"* "$stage/page/"
 rmdir "$stage/dist/page"
-cp -R internal/viewer/assets/highlight "$stage/page/highlight"
+cp internal/viewer/assets/highlight/LICENSE "$stage/dist/highlight.LICENSE"
 for target in $targets; do
   test -x "bin/$target/review-relay" || scripts/build-bins.sh
   mkdir -p "$stage/bin/$target"

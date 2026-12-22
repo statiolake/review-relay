@@ -88,7 +88,17 @@ export function rowsOf(
   return rows;
 }
 
-/** The list's files from top to bottom, those in closed folders too: what next and previous step over. */
-export function ordered(files: readonly ReviewFile[], options: ListOptions): ReviewFile[] {
-  return rowsOf(files, options).flatMap((row) => (row.kind === "file" ? [row.file] : []));
+const orders = new WeakMap<readonly ReviewFile[], Map<string, readonly ReviewFile[]>>();
+
+/** The list's files from top to bottom, those in closed folders too: what next and previous step over. Asked at every draw, and worked out once for a list. */
+export function ordered(files: readonly ReviewFile[], { list, onlyUnviewed }: ListOptions): readonly ReviewFile[] {
+  const known = orders.get(files) ?? new Map<string, readonly ReviewFile[]>();
+  orders.set(files, known);
+  const key = `${list} ${String(onlyUnviewed)}`;
+  let order = known.get(key);
+  if (order === undefined) {
+    order = rowsOf(files, { list, onlyUnviewed }).flatMap((row) => (row.kind === "file" ? [row.file] : []));
+    known.set(key, order);
+  }
+  return order;
 }

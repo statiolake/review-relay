@@ -1,16 +1,17 @@
 // The ui part's page against a fake page (its frame), a fake machine part and
 // a fake Agent: what the frame asks and is told, following, the scope,
 // sending, and navigation with the Editor.
-import type { Json, Page, PageNode, Theme } from "@devhub/api";
+import type { Json, Page, PageNode } from "@devhub/api";
 import { describe, expect, it } from "vitest";
 import type {
   Changed,
   FilesAnswer,
+  Located,
   ReviewFile,
   ReviewState,
   ViewAnswer,
 } from "../src/machine/protocol.js";
-import { FRAME_ID, type Hello } from "../src/ui/frame.js";
+import { FRAME_ID, type Hello, type Kept, type Writing } from "../src/ui/frame.js";
 import { CHANGED_ELSEWHERE, CHOOSE_AGENT, NO_AGENT, ReviewPage, type AgentRef } from "../src/ui/review.js";
 
 const TEXTS = {
@@ -19,25 +20,9 @@ const TEXTS = {
   review_question: "Q ({ROOT}):\n{COMMENT}",
 };
 
-const THEME: Theme = {
-  kind: "dark",
-  roles: {
-    error: "#f00",
-    warning: "#fa0",
-    info: "#0af",
-    hint: "#888",
-    added: "#0f0",
-    removed: "#f00",
-    changed: "#fa0",
-    accent: "#08f",
-  },
-  font: { family: '"Iosevka", monospace', size: 14 },
-};
-
 const STATE: ReviewState = {
   version: 1,
   scope: { kind: "uncommitted" },
-  recent: [],
   list: "tree",
   sinceViewed: true,
   onlyUnviewed: false,
@@ -98,6 +83,10 @@ async function shown(
     unreadable?: string;
     state?: Partial<ReviewState>;
     links?: boolean;
+    /** The Workspace's storage, to open the page again over. */
+    stored?: { writing?: Writing | undefined; place?: Kept | undefined };
+    /** Where the core finds the comments' lines ("refused": it cannot say). */
+    located?: Record<string, Located> | "refused";
     /** A message reaches the Agent once this is done. */
     sending?: Promise<void>;
     picked?: typeof ELEMENT | "nothing" | "refused";
@@ -113,6 +102,9 @@ async function shown(
   const opened: { file: string; line: number }[] = [];
   const editor: { at?: { file: string; line: number }; modified: boolean } = { modified: false };
   let layout: "inline" | "split" | undefined;
+  let wrap = false;
+  const stored = options.stored ?? {};
+  const notes: [level: string, text: string][] = [];
   let state: ReviewState = { ...STATE, ...options.state };
   const agents: readonly AgentRef[] =
     options.agent === false ? [] : (options.agents ?? [{ id: "a1", name: "Claude" }]);
@@ -155,15 +147,18 @@ async function shown(
         return state as unknown as Json;
       case "follow":
         // As the machine part does: the scope read now, and told.
-        review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
+        await review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
         return undefined;
       case "reread":
-        review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
+        await review.changed({ workspace: "w1", scope: args[0], files } as unknown as Changed);
         return undefined;
       case "files":
-        if ((args[0] as { revision?: string }).revision === "nowhere")
-          throw new Error('there is no branch, tag or commit "nowhere"');
         return files as unknown as Json;
+      case "locate":
+        if (options.located === "refused") throw new Error("the core exited");
+        return (options.located ?? {}) as unknown as Json;
+      case "revisions":
+        return [{ name: args[0] as string, kind: "branch", commit: "abc1234", subject: "s" }];
       case "view": {
         const path = args[1] as string;
         if (path === "a.ts") {
@@ -192,11 +187,23 @@ async function shown(
         sent.push({ agent, text });
       },
       texts: () => TEXTS,
-      theme: async () => THEME,
       layout: async () => layout ?? "split",
       setLayout: async (next) => {
         layout = next;
       },
+      wrap: async () => wrap,
+      setWrap: async (next) => {
+        wrap = next;
+      },
+      writing: async () => stored.writing,
+      setWriting: async (writing) => {
+        stored.writing = writing;
+      },
+      place: async () => stored.place,
+      setPlace: async (place) => {
+        stored.place = place;
+      },
+      notify: (level, text) => notes.push([level, text]),
       active: async () =>
         editor.at === undefined ? undefined : { workspace: "w1", ...editor.at },
       modified: async () => editor.modified,
@@ -244,6 +251,7 @@ async function shown(
     calls,
     sent,
     followed,
+    notes,
     trees,
     posts,
     opened,
@@ -288,7 +296,7 @@ describe("the review page", () => {
     expect(t.calls.at(-1)?.method).toBe("unfollow");
   });
 
-  it("answers hello with the review, the files, the theme and the Editor's font", async () => {
+  it("answers hello with the review, the files and what was being written", async () => {
     const t = await shown();
     const hello = (await t.ask("hello")) as unknown as Hello;
     expect(hello.snapshot).toMatchObject({
@@ -297,10 +305,11 @@ describe("the review page", () => {
       mode: "review",
       layout: "split",
       agent: { id: "a1", name: "Claude", link: "devhub:agent/a1" },
-      summary: "",
+      wrap: false,
     });
+    expect(hello.writing).toEqual({ drafts: [], summary: "" });
+    expect(hello.place).toBeNull();
     expect(hello.files?.files.map((f) => f.path)).toEqual(["a.ts"]);
-    expect(hello.theme.font).toEqual({ family: '"Iosevka", monospace', size: 14 });
   });
 
   it("follows the Agent's devhub: link through DevHub (links.open), as its chips are", async () => {
@@ -446,7 +455,7 @@ describe("the review page", () => {
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]!.text).toMatch(/^R \(\/work, 2\):\n全体\n\n- a\.ts:1[\s\S]*一[\s\S]*- a\.ts:3[\s\S]*二/u);
     expect(t.state().comments.map((c) => c.state)).toEqual(["sent", "sent"]);
-    expect(((await t.ask("hello")) as unknown as Hello).snapshot.summary).toBe("");
+    expect(((await t.ask("hello")) as unknown as Hello).writing.summary).toBe("");
     await expect(t.ask("submit", { summary: "" })).rejects.toThrow("送るコメントがありません");
   });
 
@@ -504,26 +513,41 @@ describe("the review page", () => {
     await expect(t.ask("set", { name: "color", value: 1 })).rejects.toThrow('no setting "color"');
   });
 
-  it("takes a revision written, keeps it among the recent ones, follows it, and forgets it", async () => {
+  it("answers the branches, tags and commits to compare with, and takes no other scope than the two", async () => {
     const t = await shown();
-    await t.ask("revision", { revision: " main... " });
-    expect(t.state()).toMatchObject({ scope: { kind: "revision", revision: "main..." }, recent: ["main..."] });
-    expect(t.calls.filter((c) => c.method === "follow").at(-1)?.args).toEqual([{ kind: "revision", revision: "main..." }]);
-    await t.ask("scope", { kind: "branch" });
-    expect(t.state().scope).toEqual({ kind: "branch" });
-    await t.ask("forget", { revision: "main..." });
-    expect(t.state().recent).toEqual([]);
-    await expect(t.ask("scope", { kind: "worktree" })).rejects.toThrow("branch, uncommitted or revision");
+    expect(await t.ask("revisions", { text: "main" })).toMatchObject([{ name: "main", kind: "branch" }]);
+    await expect(t.ask("scope", { kind: "worktree" })).rejects.toThrow("branch or uncommitted");
   });
 
-  it("refuses a revision the core does not know where it was written, the review as it was", async () => {
+  it("tells where the comments' lines are with the files, and the files all the same when the core cannot say", async () => {
+    const comments = [{ id: 1, path: "a.ts", side: "new", start: 1, end: 1, quote: " a", body: "x", kind: "comment", state: "pending" }] as const;
+    const located = { 1: { start: 5, end: 5 } };
+    const t = await shown({ state: { nextId: 2, comments }, located });
+    expect(t.last("files")).toMatchObject({ located });
+    expect(t.calls.find((c) => c.method === "locate")?.args).toMatchObject([{ kind: "uncommitted" }, "l1", [{ id: "1", start: 1, quote: " a" }]]);
+    const refused = await shown({ state: { nextId: 2, comments }, located: "refused" });
+    expect(refused.last("files")).toMatchObject({ files: { files: [{ path: "a.ts" }] }, located: {} });
+    expect(refused.notes.at(-1)?.[1]).toContain("the core exited");
+  });
+
+  it("keeps the words being written and the place in the Workspace's storage, for a page opened again", async () => {
+    const stored = {};
+    const t = await shown({ stored });
+    const place = { kind: "lines", path: "a.ts", side: "new", start: 1, end: 1, ask: "comment" };
+    const kept = { path: "a.ts", level: "file", left: [], closed: ["src"], filter: "all", column: true, list: true, filesWidth: 240, commentsWidth: 300 };
+    await t.ask("draft", { draft: { place, text: "書きかけ" } });
+    await t.ask("summary", { text: "全体" });
+    await t.ask("place", { place: kept });
+    const again = (await (await shown({ stored })).ask("hello")) as unknown as Hello;
+    expect(again.writing).toEqual({ drafts: [{ place, text: "書きかけ" }], summary: "全体" });
+    expect(again.place).toEqual(kept);
+  });
+
+  it("colours a side's lines, and says none for a language it does not know", async () => {
     const t = await shown();
-    const before = t.state();
-    await expect(t.ask("revision", { revision: "nowhere" })).rejects.toThrow(
-      '「nowhere」とは比べられません: there is no branch, tag or commit "nowhere"',
-    );
-    expect(t.state()).toEqual(before);
-    await expect(t.ask("revision", { revision: " " })).rejects.toThrow("ブランチ名かリビジョン");
+    const runs = (await t.ask("colours", { path: "a.ts", text: "const a = 1;\n// b" })) as number[][];
+    expect(runs.map((line) => line.reduce((sum, one, i) => sum + (i % 2 === 0 ? one : 0), 0))).toEqual([12, 4]);
+    expect(await t.ask("colours", { path: "a.unknown", text: "x" })).toBeNull();
   });
 
   it("has the branch's base found anew when the person reads the review again", async () => {
@@ -534,10 +558,10 @@ describe("the review page", () => {
 
   it("tells a refusal of the core's, and ignores a change told for another scope", async () => {
     const t = await shown();
-    t.review.changed({ workspace: "w1", scope: { kind: "uncommitted" }, error: "bad revision" });
-    expect(t.last("files")).toEqual({ type: "files", scope: { kind: "uncommitted" }, files: null, error: "bad revision" });
-    t.review.changed({ workspace: "w1", scope: { kind: "branch" }, files: filesOf(file("z.ts")) });
-    expect(t.last("files")).toEqual({ type: "files", scope: { kind: "uncommitted" }, files: null, error: "bad revision" });
+    await t.review.changed({ workspace: "w1", scope: { kind: "uncommitted" }, error: "bad revision" });
+    expect(t.last("files")).toEqual({ type: "files", scope: { kind: "uncommitted" }, files: null, error: "bad revision", located: {} });
+    await t.review.changed({ workspace: "w1", scope: { kind: "branch" }, files: filesOf(file("z.ts")) });
+    expect(t.last("files")).toEqual({ type: "files", scope: { kind: "uncommitted" }, files: null, error: "bad revision", located: {} });
     await t.ask("reread");
     expect(t.last("files")).toMatchObject({ files: { files: [{ path: "a.ts" }] }, error: null });
   });
@@ -577,9 +601,9 @@ describe("the review page", () => {
     const place = { kind: "lines", path: "a.ts", side: "new", start: 1, end: 1, ask: "comment" };
     await t.ask("draft", { draft: { place, text: "書き" } });
     await t.ask("draft", { draft: { place, text: "書きかけ" } });
-    expect(((await t.ask("hello")) as unknown as Hello).snapshot.drafts).toEqual([{ place, text: "書きかけ" }]);
+    expect(((await t.ask("hello")) as unknown as Hello).writing.drafts).toEqual([{ place, text: "書きかけ" }]);
     await t.ask("draft", { draft: { place, text: "" } });
-    expect(((await t.ask("hello")) as unknown as Hello).snapshot.drafts).toEqual([]);
+    expect(((await t.ask("hello")) as unknown as Hello).writing.drafts).toEqual([]);
   });
 
   it("opens the Editor at the line the frame names, and does not take that place back on the next show", async () => {
@@ -608,18 +632,16 @@ describe("the review page", () => {
     t.editor.at = { file: "/work/a.ts", line: 1 };
     t.editor.modified = true;
     await t.review.followEditor(true);
-    expect(t.last("notice")).toEqual({ type: "notice", text: "エディタで未保存の変更があります。レビューはディスクの内容です。" });
+    expect(t.notes.at(-1)).toEqual(["warning", "エディタで未保存の変更があります。レビューはディスクの内容です。"]);
     t.editor.at = { file: "/elsewhere/x.ts", line: 1 };
     await t.review.followEditor(true);
-    expect(t.last("notice")).toEqual({ type: "notice", text: "/elsewhere/x.ts はこのワークスペースの外です。" });
+    expect(t.notes.at(-1)).toEqual(["warning", "/elsewhere/x.ts はこのワークスペースの外です。"]);
   });
 
-  it("tells the frame a file link's place, and the theme when it changes", async () => {
+  it("tells the frame a file link's place", async () => {
     const t = await shown();
     t.review.openAt("src/c.ts", 12);
     expect(t.last("open")).toEqual({ type: "open", path: "src/c.ts", line: 12 });
-    await t.review.themeChanged();
-    expect(t.last("theme")).toEqual({ type: "theme", theme: THEME });
   });
 
   it("answers an unknown request with its refusal, and logs a message that is not a request", async () => {

@@ -7,16 +7,13 @@
 
 /**
  * What the diff is taken against; its right side is always the work tree.
- * `branch` is the core's `--branch` (the base is the core's choice, named
- * in `FilesAnswer.diff.base` with how it was chosen), `uncommitted` is
- * `HEAD`, `revision` the text the person wrote: `X` (a branch: from where
- * this one left it; any other revision: from it) or `X...` (from the merge
- * base of `X` and `HEAD`, whatever `X` is).
+ * `branch` is the core's `--branch` (the base is the core's choice or the
+ * person's, `chooseBase`, named in `FilesAnswer.diff.base` with how it was
+ * chosen), `uncommitted` is `HEAD`.
  */
-export type Scope =
-  | { readonly kind: "branch" }
-  | { readonly kind: "uncommitted" }
-  | { readonly kind: "revision"; readonly revision: string };
+export type Scope = {
+  readonly kind: "branch" | "uncommitted";
+};
 
 /** A git status letter, as the core gives it. */
 export type FileStatus = "A" | "M" | "D" | "R" | "C" | "T" | "U";
@@ -57,6 +54,8 @@ export interface DiffBase {
   readonly rewritten?: boolean;
   /** Why the base chosen, or a pull request's, could not be known or taken: this may not be it. */
   readonly doubt?: Sentence;
+  /** Read from the history alone, which cannot tell a branch this one was cut from from one cut from it: it may not be the base. */
+  readonly guess?: boolean;
   /** GitHub is being asked for the pull request, whose base may correct this one. */
   readonly asking?: boolean;
   /** Other bases to compare this branch with (`branch`'s). */
@@ -70,6 +69,21 @@ export interface OtherBase {
   readonly commits: number;
   /** The one taken when the person chooses none. */
   readonly automatic?: boolean;
+}
+
+/** A branch, a tag or a commit to compare with (`revisions(text)`); `name` is what `chooseBase` takes. */
+export interface Revision {
+  readonly name: string;
+  readonly kind: "branch" | "remote" | "tag" | "commit";
+  readonly commit: string;
+  readonly subject: string;
+}
+
+/** Where a comment's lines are now (`locate`): the lines given, `outdated`, when their text is gone. */
+export interface Located {
+  readonly start: number;
+  readonly end: number;
+  readonly outdated?: boolean;
 }
 
 /** What the core says to a person: what it is, what it names, and in English. */
@@ -152,6 +166,9 @@ export interface Comment {
   readonly end: number;
   /** The lines it is on, as they were when it was written. */
   readonly quote: string;
+  /** Up to three lines of its side just above and just below, which tell its lines from others that read the same. */
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
   readonly body: string;
   readonly kind: "comment" | "question";
   readonly state: "pending" | "sent";
@@ -233,8 +250,6 @@ export interface ElementComment {
 export interface ReviewState {
   readonly version: 1;
   readonly scope: Scope;
-  /** Revisions written, the newest first. */
-  readonly recent: readonly string[];
   readonly list: "tree" | "paths";
   /** A file changed since viewed is drawn against its snapshot. */
   readonly sinceViewed: boolean;
@@ -260,6 +275,10 @@ export const MACHINE = {
   mark: "mark",
   clearMarks: "clearMarks",
   chooseBase: "chooseBase",
+  /** `revisions(text)`: the branches, tags and commits there are to compare with, by what their names hold. */
+  revisions: "revisions",
+  /** `locate(scope, listing, comments)`: where each comment's lines are now, by its id. */
+  locate: "locate",
   /** `reread(scope)`, the scope followed: its base is found anew, GitHub asked again, and it is told whether or not it changed. */
   reread: "reread",
   importMarks: "importMarks",

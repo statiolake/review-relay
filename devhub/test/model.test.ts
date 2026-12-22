@@ -27,12 +27,14 @@ function started(files = answer("l1", file("a.ts"), file("b.ts"))) {
   );
   const hello = {
     snapshot: {
-      root: "/work", scope: { kind: "branch" }, recent: [], list: "tree", sinceViewed: true, onlyUnviewed: false, mode: "review",
-      comments: [], elements: [], picked: null, summary: "", drafts: [], layout: "split", agents: [], agent: null,
+      root: "/work", scope: { kind: "branch" }, list: "tree", sinceViewed: true, onlyUnviewed: false, mode: "review",
+      comments: [], elements: [], picked: null, layout: "split", wrap: false, agents: [], agent: null,
     },
     files,
     error: null,
-    theme: null,
+    located: {},
+    writing: { drafts: [], summary: "" },
+    place: null,
   } as unknown as Hello;
   review.hello(hello);
   return { review, asked, last: () => asked.at(-1)!, snapshot: hello.snapshot };
@@ -51,7 +53,7 @@ describe("the review between a press and its answer", () => {
     asked[1]!.reject(new Error("moved on"));
     await expect(b).rejects.toThrow("moved on");
     expect(viewed()).toEqual(["viewed", undefined]);
-    review.files({ scope: { kind: "branch" }, files: answer("l1", file("a.ts", { viewed: "viewed" }), file("b.ts")), error: null });
+    review.files({ scope: { kind: "branch" }, files: answer("l1", file("a.ts", { viewed: "viewed" }), file("b.ts")), error: null, located: {} });
     asked[0]!.resolve(null);
     await a;
     expect(viewed()).toEqual(["viewed", undefined]);
@@ -61,7 +63,7 @@ describe("the review between a press and its answer", () => {
     const { review, last } = started();
     const other = review.scope({ kind: "uncommitted" });
     expect(review.shown).toMatchObject({ unread: true, files: [], snapshot: { scope: { kind: "uncommitted" } } });
-    review.files({ scope: { kind: "uncommitted" }, files: answer("l2", file("b.ts")), error: null });
+    review.files({ scope: { kind: "uncommitted" }, files: answer("l2", file("b.ts")), error: null, located: {} });
     expect(review.shown).toMatchObject({ unread: false, files: [{ path: "b.ts" }] });
     last().reject(new Error("no"));
     await expect(other).rejects.toThrow();
@@ -133,7 +135,7 @@ describe("a file's view", () => {
     expect(asked).toHaveLength(1);
     const files = (listing: string, one: ReviewFile, commit = "c1") => {
       const told = answer(listing, one);
-      review.files({ scope: { kind: "branch" }, files: { ...told, diff: { ...told.diff, base: { ...told.diff.base!, commit } } }, error: null });
+      review.files({ scope: { kind: "branch" }, files: { ...told, diff: { ...told.diff, base: { ...told.diff.base!, commit } } }, error: null, located: {} });
     };
     files("l2", file("a.ts", { hash: "h2" }));
     expect(review.view("a.ts")).toBeUndefined();
