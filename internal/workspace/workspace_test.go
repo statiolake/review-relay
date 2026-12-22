@@ -232,11 +232,7 @@ func TestSinceViewComparesWithSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, ok, err := w.Changed("edit.txt")
-	if err != nil || !ok {
-		t.Fatalf("Changed = %v %v", ok, err)
-	}
-	v, err := w.SinceView(e, []byte("a\nb\nc\n"))
+	v, err := w.SinceView(entry(t, w, "edit.txt"), []byte("a\nb\nc\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +258,7 @@ func TestHashIgnoresTheOldSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _, _ := committed.Changed("edit.txt")
-	b, _, _ := inTree.Changed("edit.txt")
+	a, b := entry(t, committed, "edit.txt"), entry(t, inTree, "edit.txt")
 	if a.Hash == "" || a.Hash != b.Hash {
 		t.Fatalf("hashes %q %q", a.Hash, b.Hash)
 	}
@@ -328,6 +323,17 @@ func TestBaseNamesTheRevisionAndItsCommit(t *testing.T) {
 	}
 }
 
+// entry is the diff's file at path.
+func entry(t *testing.T, w *Workspace, path string) Entry {
+	t.Helper()
+	files, err := w.Files()
+	i := slices.IndexFunc(files, func(e Entry) bool { return e.Path == path })
+	if err != nil || i < 0 {
+		t.Fatalf("%s is not in %+v %v", path, files, err)
+	}
+	return files[i]
+}
+
 func gitOut(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
@@ -335,4 +341,27 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+func TestAConflictIsSaidAndDrawnWithItsMarkers(t *testing.T) {
+	dir := repo(t)
+	git(t, dir, "switch", "-qc", "x")
+	write(t, dir, "edit.txt", "mine\n")
+	git(t, dir, "commit", "-qam", "mine")
+	git(t, dir, "switch", "-q", "main")
+	write(t, dir, "edit.txt", "theirs\n")
+	git(t, dir, "commit", "-qam", "theirs")
+	git(t, dir, "switch", "-q", "x")
+	exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "main").Run()
+	w, err := Open(dir, []string{BranchFlag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := entry(t, w, "edit.txt"); e.Status != "U" || w.Operation() != "merge" {
+		t.Fatalf("%+v, in %q", e, w.Operation())
+	}
+	v, err := w.View("edit.txt")
+	if err != nil || v.NoticeCode != "conflict" || !slices.ContainsFunc(v.Lines, func(l Line) bool { return strings.HasPrefix(l.Text, "<<<<<<<") }) {
+		t.Fatalf("%+v %v", v, err)
+	}
 }

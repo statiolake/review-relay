@@ -114,6 +114,24 @@ func TestTheNearestBranchIsTheBase(t *testing.T) {
 			{"reflog", "expire", "--expire=all", "--all"}}, "release"},
 		{"detached", [][]string{
 			{"switch", "-qc", "x", "origin/release"}, {"commit", "x1"}, {"switch", "-q", "--detach"}}, "origin/release"},
+		// What this branch made is its own, whoever else has it since.
+		{"a backup of it, made before it went on", [][]string{
+			{"switch", "-qc", "x", "origin/release"}, {"commit", "x1"}, {"branch", "x-backup"}, {"commit", "x2"}}, "origin/release"},
+		{"merged into another branch, before it went on", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"switch", "-qc", "integration", "origin/develop"},
+			{"merge", "-q", "--no-ff", "-m", "x merged", "x"}, {"switch", "-q", "x"}, {"commit", "x2"},
+			{"reflog", "expire", "--expire=all", "--all"}}, "origin/develop"},
+		{"renamed since", [][]string{
+			{"switch", "-q", "release"}, {"switch", "-qc", "x"}, {"commit", "x1"}, {"branch", "-m", "y"},
+			{"branch", "keep"}, {"commit", "x2"}}, "release"},
+		{"a commit made on the default branch by mistake", [][]string{
+			{"commit", "x1"}, {"switch", "-qc", "x"}, {"branch", "-qf", "develop", "origin/develop"}, {"commit", "x2"}}, "origin/develop"},
+		{"its parent merged into the default branch, which was merged in", [][]string{
+			{"switch", "-q", "feature"}, {"switch", "-qc", "x"}, {"commit", "x1"}, {"switch", "-q", "develop"},
+			{"merge", "-q", "-m", "feature merged", "feature"}, {"update-ref", "refs/remotes/origin/develop", "develop"},
+			{"switch", "-q", "x"}, {"merge", "-q", "-m", "develop merged", "develop"}, {"commit", "x2"}}, "origin/develop"},
+		{"detached where a branch is", [][]string{
+			{"switch", "-qc", "x"}, {"commit", "x1"}, {"commit", "x2"}, {"switch", "-q", "--detach"}}, "origin/develop"},
 		{"a tag of the base's name", [][]string{
 			{"switch", "-q", "release"}, {"switch", "-qc", "x"}, {"commit", "x1"}, {"tag", "release"},
 			{"update-ref", "-d", "refs/remotes/origin/release"}}, "heads/release"},
@@ -139,7 +157,10 @@ func TestTheDefaultBranchIsComparedWithWhereItWasPushed(t *testing.T) {
 
 	alone := repo(t) // main alone, no remote: what is not committed
 	wantBase(t, alone, "main", ByDefault)
-	git(t, alone, "branch", "-m", "main", "topic")
+	git(t, alone, "branch", "-m", "main", "topic") // its only branch
+	wantBase(t, alone, "topic", ByDefault)
+	git(t, alone, "switch", "-q", "--orphan", "other")
+	commit(t, alone, "other")
 	if _, err := Open(alone, []string{BranchFlag}); err == nil || !strings.Contains(err.Error(), "could not find a base branch") {
 		t.Fatalf("no base accepted: %v", err)
 	}
@@ -172,7 +193,7 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 		return `echo '{"number":7,"baseRefName":"` + base + `","state":"` + state + `","url":"https://github.com/` + repository + `/pull/7"}'`
 	}
 	gh(t, view("release", "OPEN", "Acme/App"))
-	if b := baseOf(t, dir); b.Name != "origin/release" || b.By != ByPullRequest || b.PullRequest != 7 || b.Doubt != "" {
+	if b := baseOf(t, dir); b.Name != "origin/release" || b.By != ByPullRequest || b.PullRequest != 7 || b.Doubt != nil {
 		t.Fatalf("open: %+v", b)
 	}
 	for script, doubt := range map[string]string{
@@ -181,10 +202,10 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 		view("gone", "OPEN", "acme/app"):                           "git fetch origin gone",
 		view("release", "OPEN", "else/app"):                        "no remote of this clone",
 		`echo 'error connecting to api.github.com' >&2; exit 1`:    "error connecting",
-		`echo 'not json'`: "not JSON",
+		`echo 'not json'`:                                          "not JSON",
 	} {
 		gh(t, script)
-		if b := baseOf(t, dir); b.Name != "origin/feature" || b.By != ByNearest || (doubt == "") != (b.Doubt == "") || !strings.Contains(b.Doubt, doubt) {
+		if b := baseOf(t, dir); b.Name != "origin/feature" || b.By != ByNearest || (doubt == "") != (b.Doubt == nil) || b.Doubt != nil && !strings.Contains(b.Doubt.Text, doubt) {
 			t.Errorf("%s: %+v, want doubt %q", script, b, doubt)
 		}
 	}
@@ -257,5 +278,104 @@ func TestAScopesRevision(t *testing.T) {
 	}
 	if _, err := w.WithScope([]string{"nowhere"}); err == nil || !strings.Contains(err.Error(), `there is no branch, tag or commit "nowhere"`) {
 		t.Errorf("nowhere: %v", err)
+	}
+}
+
+func TestAParentRewrittenSinceIsLeftWhereItWas(t *testing.T) {
+	dir := baseRepo(t)
+	git(t, dir, "switch", "-qc", "x", "origin/feature")
+	was := strings.TrimSpace(gitOut(t, dir, "rev-parse", "origin/feature"))
+	commit(t, dir, "x1")
+	git(t, dir, "switch", "-q", "feature")
+	git(t, dir, "rebase", "-q", "origin/develop")
+	git(t, dir, "push", "-qf", "origin", "feature")
+	git(t, dir, "switch", "-q", "x")
+	w, err := Open(dir, []string{BranchFlag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := w.Base()
+	if b.Name != "origin/feature" || b.Commit != was || !b.Rewritten {
+		t.Fatalf("%+v, want origin/feature at %s", b, was)
+	}
+	if files, err := w.Files(); err != nil || len(files) != 1 || files[0].Path != "x1.txt" {
+		t.Fatalf("%+v %v", files, err)
+	}
+	if w.Key() != DiffKey(w.Root, []string{"--merge-base", "origin/feature"}) {
+		t.Fatalf("its marks are kept under %q", w.Key())
+	}
+}
+
+func TestTheBaseChosenIsKeptForItsBranch(t *testing.T) {
+	dir := baseRepo(t)
+	git(t, dir, "switch", "-qc", "x", "origin/release")
+	commit(t, dir, "x1")
+	w, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := baseOf(t, dir); len(b.Others) == 0 || b.Others[0].Name != "origin/develop" || b.Others[0].By != ByDefault || b.Others[0].Commits != 2 {
+		t.Fatalf("others: %+v", b.Others)
+	}
+	if err := w.ChooseBase("develop"); err != nil {
+		t.Fatal(err)
+	}
+	b := baseOf(t, dir)
+	if b.Name != "develop" || b.By != ByChoice || len(b.Others) == 0 || b.Others[0].Name != "origin/release" || !b.Others[0].Automatic {
+		t.Fatalf("chosen: %+v", b)
+	}
+	git(t, dir, "switch", "-qc", "y", "origin/feature")
+	wantBase(t, dir, "origin/feature", ByNearest)
+	git(t, dir, "switch", "-q", "x")
+	git(t, dir, "branch", "-m", "z")
+	wantBase(t, dir, "develop", ByChoice)
+	if err := w.ChooseBase("nowhere"); err == nil || !strings.Contains(err.Error(), "nowhere") {
+		t.Fatalf("nowhere: %v", err)
+	}
+	git(t, dir, "branch", "-qD", "develop")
+	git(t, dir, "update-ref", "-d", "refs/remotes/origin/develop")
+	if b := baseOf(t, dir); b.By == ByChoice || b.Doubt == nil || b.Doubt.Code != "choiceGone" {
+		t.Fatalf("gone: %+v", b)
+	}
+	if err := w.ChooseBase(""); err != nil {
+		t.Fatal(err)
+	}
+	if b := baseOf(t, dir); b.Name != "origin/release" || b.Doubt != nil {
+		t.Fatalf("found again: %+v", b)
+	}
+}
+
+func TestGitHubIsNotWaitedFor(t *testing.T) {
+	dir := baseRepo(t)
+	git(t, dir, "switch", "-qc", "x", "--no-track", "origin/feature")
+	commit(t, dir, "x1")
+	git(t, dir, "push", "-q", "origin", "x")
+	git(t, dir, "config", "remote.origin.url", "git@github.com:acme/app.git")
+	gate := filepath.Join(t.TempDir(), "gate")
+	gh(t, `while [ ! -e '`+gate+`' ]; do sleep 0.05; done
+echo '{"number":7,"baseRefName":"release","state":"OPEN","url":"https://github.com/acme/app/pull/7"}'`)
+	w, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan struct{}, 8)
+	w.AskInBackground(func() { told <- struct{}{} })
+	base := func() *Base {
+		d, err := w.WithDiff([]string{BranchFlag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := d.Base()
+		return b
+	}
+	for range 2 {
+		if b := base(); b.Name != "origin/feature" || !b.Asking {
+			t.Fatalf("before it answers: %+v", b)
+		}
+	}
+	os.WriteFile(gate, nil, 0o644)
+	<-told
+	if b := base(); b.Name != "origin/release" || b.By != ByPullRequest || b.Asking {
+		t.Fatalf("after: %+v", b)
 	}
 }

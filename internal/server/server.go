@@ -47,7 +47,24 @@ type Server struct {
 
 	marksMu sync.Mutex
 	marks   map[string]*Marks // by workspace.DiffKey
+
+	listingsMu sync.Mutex
+	listings   []*listing // the newest first
 }
+
+// listing is the diff's files as they were answered once (GET /v1/files),
+// kept so that a front-end can ask about a file of it by the listing's id: a
+// file that is still as listed is drawn and marked without git listing the
+// whole diff again. Its id is its content's, so a diff that has not changed
+// keeps it.
+type listing struct {
+	id    string
+	diff  *workspace.Workspace // pinned to the base it was listed against
+	files map[string]workspace.Entry
+}
+
+// listingsKept is enough for the diffs a few front-ends show at once.
+const listingsKept = 16
 
 type event struct {
 	name string
@@ -64,6 +81,8 @@ func New(ws *workspace.Workspace, store *review.Store, prefs *Prefs, marksDir, c
 	}
 	s := &Server{ws: ws, store: store, prefs: prefs, marksDir: marksDir, cliPath: cliPath,
 		clients: map[chan event]struct{}{}, marks: map[string]*Marks{}}
+	// GitHub's answer changes the base of --branch: every client reads again.
+	ws.AskInBackground(func() { s.broadcast(event{name: "state", data: struct{}{}}) })
 	store.Subscribe(func() { s.broadcast(event{name: "state", data: struct{}{}}) })
 	return s
 }
@@ -116,14 +135,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/comments/{id}", s.handle(s.removeComment))
 	mux.HandleFunc("POST /v1/import", s.handle(s.importComments))
 	mux.HandleFunc("PUT /v1/overall", s.handle(s.setOverall))
-	mux.HandleFunc("DELETE /v1/review", s.handle(s.marksChange(s.clearReview)))
+	mux.HandleFunc("DELETE /v1/review", s.handle(s.announced(s.clearReview)))
 	mux.HandleFunc("POST /v1/navigate", s.handle(s.navigate))
 
 	mux.HandleFunc("GET /v1/files", s.handle(s.files))
 	mux.HandleFunc("GET /v1/view", s.handle(s.view))
-	mux.HandleFunc("PUT /v1/reviewed", s.handle(s.marksChange(s.setReviewed)))
-	mux.HandleFunc("DELETE /v1/reviewed", s.handle(s.marksChange(s.clearReviewed)))
-	mux.HandleFunc("POST /v1/reviewed/import", s.handle(s.marksChange(s.importReviewed)))
+	mux.HandleFunc("PUT /v1/base", s.handle(s.announced(s.chooseBase)))
+	mux.HandleFunc("PUT /v1/reviewed", s.handle(s.announced(s.setReviewed)))
+	mux.HandleFunc("DELETE /v1/reviewed", s.handle(s.announced(s.clearReviewed)))
+	mux.HandleFunc("POST /v1/reviewed/import", s.handle(s.announced(s.importReviewed)))
 	mux.HandleFunc("PUT /v1/layout", s.handle(s.setLayout))
 
 	mux.HandleFunc("GET /v1/instructions", s.handle(s.instructions))
@@ -159,6 +179,7 @@ type httpError struct {
 }
 
 func (e httpError) Error() string { return e.err.Error() }
+func (e httpError) Unwrap() error { return e.err }
 
 func badRequest(err error) error { return httpError{http.StatusBadRequest, err} }
 
@@ -181,7 +202,11 @@ func (s *Server) handle(fn func(*http.Request) (int, any, error)) http.HandlerFu
 			default:
 				status = http.StatusInternalServerError
 			}
-			value = map[string]string{"error": err.Error()}
+			answer := map[string]any{"error": err.Error()}
+			if said := (*workspace.Sentence)(nil); errors.As(err, &said) {
+				answer["sentence"] = said
+			}
+			value = answer
 		}
 		writeJSON(w, status, value)
 	}
@@ -508,40 +533,104 @@ func (s *Server) files(r *http.Request) (int, any, error) {
 		}
 	}
 	var diff any
+	var base *workspace.Base
 	if d.DiffMode() {
-		base, err := d.Base()
-		if err != nil {
+		if base, err = d.Base(); err != nil {
 			return 0, nil, err
 		}
 		diff = map[string]any{"args": d.DiffArgs, "base": base}
 	}
-	return http.StatusOK, map[string]any{"files": files, "reviewed": reviewed, "diff": diff}, nil
+	return http.StatusOK, map[string]any{
+		"files": files, "reviewed": reviewed, "diff": diff,
+		"operation": d.Operation(), "listing": s.keep(d, base, entries),
+	}, nil
+}
+
+// keep remembers entries as d's listing and answers its id.
+func (s *Server) keep(d *workspace.Workspace, base *workspace.Base, entries []workspace.Entry) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00", d.Key())
+	if base != nil {
+		fmt.Fprintf(h, "%s\x00", base.Commit)
+	}
+	one := &listing{diff: d.Pinned(base), files: map[string]workspace.Entry{}}
+	for _, e := range entries {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00", e.Path, e.OldPath, e.Status, e.Hash)
+		one.files[e.Path] = e
+	}
+	one.id = hex.EncodeToString(h.Sum(nil)[:12])
+	s.listingsMu.Lock()
+	defer s.listingsMu.Unlock()
+	s.listings = slices.DeleteFunc(s.listings, func(old *listing) bool { return old.id == one.id })
+	s.listings = slices.Insert(s.listings, 0, one)
+	s.listings = s.listings[:min(len(s.listings), listingsKept)]
+	return one.id
+}
+
+// listed is the diff and paths' entries as the listing r names has them, if
+// each is still what is on disk; false has the diff read anew.
+func (s *Server) listed(r *http.Request, paths ...string) (*workspace.Workspace, []workspace.Entry, bool) {
+	id := r.URL.Query().Get("listing")
+	s.listingsMu.Lock()
+	i := slices.IndexFunc(s.listings, func(one *listing) bool { return one.id == id })
+	var one *listing
+	if i >= 0 {
+		one = s.listings[i]
+	}
+	s.listingsMu.Unlock()
+	if one == nil {
+		return nil, nil, false
+	}
+	entries := make([]workspace.Entry, len(paths))
+	for i, p := range paths {
+		e, ok := one.files[p]
+		if !ok || !one.diff.Fresh(e) {
+			return nil, nil, false
+		}
+		entries[i] = e
+	}
+	return one.diff, entries, true
 }
 
 // view draws one file of the diff. A file changed since it was reviewed is
 // drawn against its snapshot (sinceReview), unless full is given: then the
 // whole diff, with the lines changed since in sinceLines.
 func (s *Server) view(r *http.Request) (int, any, error) {
-	d, err := s.diff(r)
-	if err != nil {
-		return 0, nil, err
-	}
 	p := r.URL.Query().Get("path")
 	if err := review.ValidatePath(p); err != nil {
 		return 0, nil, err
 	}
-	since, ok, err := s.sinceReview(d, p)
+	d, entries, ok := s.listed(r, p)
+	if !ok {
+		var err error
+		if d, err = s.diff(r); err != nil {
+			return 0, nil, err
+		}
+		if !d.DiffMode() {
+			v, err := d.PlainView(p)
+			return http.StatusOK, v, err
+		}
+		if entries, err = d.Files(); err != nil {
+			return 0, nil, err
+		}
+	}
+	i := slices.IndexFunc(entries, func(e workspace.Entry) bool { return e.Path == p })
+	if i < 0 {
+		v, err := d.PlainView(p)
+		return http.StatusOK, v, err
+	}
+	since, marked, err := s.sinceReview(d, entries[i])
 	if err != nil {
 		return 0, nil, err
 	}
-	if ok && r.URL.Query().Get("full") == "" {
+	if marked && r.URL.Query().Get("full") == "" {
 		return http.StatusOK, since, nil
 	}
-	v, err := d.View(p)
+	v, err := d.EntryView(entries[i])
 	if err != nil {
 		return 0, nil, err
 	}
-	if ok && !since.Binary && !v.Binary {
+	if marked && !since.Binary && !v.Binary {
 		for _, l := range since.Lines {
 			if l.Kind == "+" {
 				v.SinceLines = append(v.SinceLines, l.New)
@@ -552,23 +641,38 @@ func (s *Server) view(r *http.Request) (int, any, error) {
 	return http.StatusOK, v, nil
 }
 
-// sinceReview renders p against its reviewed snapshot if it has one and has
-// changed since.
-func (s *Server) sinceReview(d *workspace.Workspace, p string) (workspace.View, bool, error) {
-	entry, changed, err := d.Changed(p)
-	if err != nil || !changed {
-		return workspace.View{}, false, err
-	}
+// sinceReview renders a file of the diff against its reviewed snapshot if it
+// has one and has changed since.
+func (s *Server) sinceReview(d *workspace.Workspace, entry workspace.Entry) (workspace.View, bool, error) {
 	marks, err := s.marksOf(d)
 	if err != nil {
 		return workspace.View{}, false, err
 	}
-	id, snapshot, marked, err := marks.Snapshot(p)
+	id, snapshot, marked, err := marks.Snapshot(entry.Path)
 	if err != nil || !marked || id == entry.Hash {
 		return workspace.View{}, false, err
 	}
 	v, err := d.SinceView(entry, snapshot)
 	return v, err == nil, err
+}
+
+// chooseBase keeps {base}, a branch or a revision, as the current branch's
+// base (workspace.ChooseBase): every --branch of the repository has it, until
+// {base: ""} has it found again.
+func (s *Server) chooseBase(r *http.Request) (int, any, error) {
+	var input struct {
+		Base string `json:"base"`
+	}
+	if err := readJSON(r, &input); err != nil {
+		return 0, nil, err
+	}
+	if strings.HasPrefix(input.Base, "-") || strings.Contains(input.Base, "..") {
+		return 0, nil, badRequest(fmt.Errorf("%q is not a branch or a revision", input.Base))
+	}
+	if err := s.ws.ChooseBase(input.Base); err != nil {
+		return 0, nil, badRequest(err)
+	}
+	return http.StatusOK, map[string]any{}, nil
 }
 
 func (s *Server) setOverall(r *http.Request) (int, any, error) {
@@ -627,19 +731,27 @@ func (s *Server) setReviewed(r *http.Request) (int, any, error) {
 	case len(list) == 0:
 		return 0, nil, badRequest(errors.New("no files are given to mark"))
 	}
-	d, err := s.diff(r)
-	if err != nil {
-		return 0, nil, err
+	paths := []string{} // of the files marked; a mark is cleared whatever the file is
+	for _, in := range list {
+		if in.Hash != "" {
+			paths = append(paths, in.Path)
+		}
+	}
+	d, entries, ok := s.listed(r, paths...)
+	if !ok {
+		var err error
+		if d, err = s.diff(r); err != nil {
+			return 0, nil, err
+		}
+		if d.DiffMode() && len(paths) > 0 {
+			if entries, err = d.Files(); err != nil {
+				return 0, nil, err
+			}
+		}
 	}
 	marks, err := s.marksOf(d)
 	if err != nil {
 		return 0, nil, err
-	}
-	var entries []workspace.Entry
-	if d.DiffMode() {
-		if entries, err = d.Files(); err != nil {
-			return 0, nil, err
-		}
 	}
 	set := map[string]Snapshot{}
 	var clear []string
@@ -746,9 +858,9 @@ func (s *Server) importReviewed(r *http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"imported": len(set), "skipped": skipped}, nil
 }
 
-// marksChange announces a change of the reviewed marks once fn made it, as
-// the store announces its own: every client then reads the files again.
-func (s *Server) marksChange(fn func(*http.Request) (int, any, error)) func(*http.Request) (int, any, error) {
+// announced announces a change (of the reviewed marks, of a base) once fn
+// made it, as the store announces its own: every client then reads the files again.
+func (s *Server) announced(fn func(*http.Request) (int, any, error)) func(*http.Request) (int, any, error) {
 	return func(r *http.Request) (int, any, error) {
 		status, value, err := fn(r)
 		if err == nil {

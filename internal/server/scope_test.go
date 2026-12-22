@@ -115,7 +115,9 @@ type listed struct {
 		Args []string
 		Base *workspace.Base
 	}
-	Error string
+	Listing  string
+	Sentence workspace.Sentence
+	Error    string
 }
 
 func (f *fixture) files() listed {
@@ -204,8 +206,9 @@ func TestSaysWhyThereIsNoBase(t *testing.T) {
 	runGit(t, f.repo, "remote", "set-head", "origin", "--delete")
 	runGit(t, f.repo, "update-ref", "-d", "refs/remotes/origin/main")
 	runGit(t, f.repo, "branch", "-qD", "main")
+	runGit(t, f.repo, "update-ref", "refs/heads/other", runGit(t, f.repo, "commit-tree", "-m", "other", "HEAD^{tree}"))
 	var out listed
-	if code := f.call("GET", "/v1/files", "", &out); code != 400 || !strings.Contains(out.Error, "base branch") {
+	if code := f.call("GET", "/v1/files", "", &out); code != 400 || !strings.Contains(out.Error, "base branch") || out.Sentence.Code != "noBase" {
 		t.Fatalf("no base: %d %q", code, out.Error)
 	}
 	f.use(`["HEAD"]`)
@@ -405,5 +408,47 @@ func TestMarksAreImportedFromGitBlobs(t *testing.T) {
 	}
 	if code := f.call("POST", "/v1/reviewed/import", `{"marks":{"a.txt":"HEAD"}}`, nil); code != 400 {
 		t.Fatalf("not an id: %d", code)
+	}
+}
+
+func TestAFileOfAListingIsDrawnAndMarkedAsListedWhileItIsAsItWas(t *testing.T) {
+	f := newFixture(t)
+	listing := "&listing=" + f.files().Listing
+	mark := func(hash string) int {
+		return f.call("PUT", "/v1/reviewed?"+listing[1:], `{"path":"a.txt","hash":"`+hash+`"}`, nil)
+	}
+	for _, path := range []string{"a.txt", "gone.txt", "new.txt"} {
+		if a, b := f.view(path, listing), f.view(path, ""); !a.Changed || !slices.Equal(a.Lines, b.Lines) {
+			t.Errorf("%s: %+v, want %+v", path, a, b)
+		}
+	}
+	seen := f.hash("a.txt")
+	if code := mark(seen); code != 200 || f.viewed()["a.txt"] != "viewed" {
+		t.Fatalf("mark: %d %v", code, f.viewed())
+	}
+	if f.files().Listing != listing[len("&listing="):] {
+		t.Error("the same diff is another listing")
+	}
+	writeFile(t, f.repo, "a.txt", "one\nTWO\nthree\nfour\nfive\n")
+	if v := f.view("a.txt", listing); !v.SinceReview || !slices.Equal(rows(v.Lines), []string{" one", " TWO", " three", " four", "+five"}) {
+		t.Errorf("changed since: %+v", v)
+	}
+	if code := mark(seen); code != 409 {
+		t.Errorf("marked as it no longer is: %d", code)
+	}
+}
+
+func TestTheBaseIsChosen(t *testing.T) {
+	f := newFixture(t)
+	runGit(t, f.repo, "branch", "older", "HEAD~")
+	if code := f.call("PUT", "/v1/base", `{"base":"older"}`, nil); code != 200 {
+		t.Fatalf("choose: %d", code)
+	}
+	if b := f.files().Diff.Base; b.Name != "older" || b.By != workspace.ByChoice {
+		t.Fatalf("chosen: %+v", b)
+	}
+	var out listed
+	if code := f.call("PUT", "/v1/base", `{"base":"nowhere"}`, &out); code != 400 || out.Sentence.Code != "noRevision" {
+		t.Fatalf("nowhere: %d %+v", code, out)
 	}
 }
