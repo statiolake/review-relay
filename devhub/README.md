@@ -71,8 +71,7 @@ DevHub serves its frames (`/.devhub/parts.css` and `parts.js`), speaking
   follow the Agent's `devhub:agent/<id>` link (`links.open`, the
   `openAgent` request), as a chip in DevHub is followed — the Agent shown,
   a closed one reopened, and a link that leads nowhere said by DevHub's own
-  notice. On a DevHub without `links.open` (found by the call's presence,
-  not a version) it is the same pill, not a link.
+  notice.
 - **Comments on an element of DevHub's browser**: the button over the
   comments has DevHub show the Workspace's
   browser and the person pick an element of the page in front with DevHub's
@@ -121,10 +120,10 @@ DevHub serves its frames (`/.devhub/parts.css` and `parts.js`), speaking
 
   ```toml
   [extensions."statiolake/review-relay"]
-  version = "v0.13.0"
+  version = "v0.14.0"
   ```
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
-  DevHub `681f0b8c`), and the manifest is written for DevHub's extension
-  API 4 (`apiVersion: 4`). This release needs a DevHub with API 4: an older
-  one refuses the manifest at install ("written for DevHub's extension API
-  4"), and a DevHub with API 4 refuses the releases before 0.11.0.
+  DevHub `98ad59c6`), and the manifest is written for DevHub's extension
+  API 5 (`apiVersion: 5`), whose parts the page is made of. A DevHub with
+  another API refuses the manifest at install, and says which to update; a
+  DevHub with API 5 refuses the releases before 0.14.0.
