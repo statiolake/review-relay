@@ -95,9 +95,9 @@ function make(row: TreeRow): HTMLElement {
     style: `--level: ${String(row.depth)}`,
     title: file?.oldPath === undefined ? row.path : `${file.oldPath} → ${file.path}`,
   },
+  el("span", { class: "dh-twisty", "data-leaf": file !== null, "data-open": row.kind === "dir" && row.open }),
   el("label", { class: "mark", "data-do": "mark", "data-arg": row.key, title: file === null ? `${String(viewed)} / ${String(total)} 件を確認済み` : titled("viewed", done ? "確認済み" : "確認済みにする") },
     el("input", { type: "checkbox", class: "dh-checkbox", tabindex: -1, checked: done, "data-some": !done && viewed > 0, "aria-label": "確認済み" })),
-  el("span", { class: "dh-twisty", "data-leaf": file !== null, "data-open": row.kind === "dir" && row.open }),
   el("span", { class: "dh-row-text" }, el("span", { class: "dh-row-title" }, row.name === row.path && file !== null ? pathOf(row.path) : row.name)),
   there !== undefined && el("span", { class: "dh-badge", "data-tone": there.pending > 0 && "attention", title: `コメント ${String(there.all)} 件、保留中 ${String(there.pending)} 件` }, String(there.all)),
   file !== null && el("span", {

@@ -177,10 +177,10 @@ dh-splitter {
 .file {
   width: auto;
   margin-inline: var(--dh-inset);
-  padding-inline-start: 0;
+  padding-inline-start: calc(var(--level) * var(--dh-space-3));
 }
 
-/* The mark is in one column at every depth, and all of it is pressed. */
+/* The mark stands at its row's depth, between the twisty and the name, and all of it is pressed. */
 .file .mark {
   display: flex;
   width: var(--dh-row-height);
@@ -188,7 +188,7 @@ dh-splitter {
   flex: none;
   align-items: center;
   justify-content: center;
-  margin-inline-end: calc(var(--level) * var(--dh-space-3) - var(--dh-space-2));
+  margin-inline-end: calc(var(--dh-space-2) * -1);
 }
 
 .file .mark > input {
