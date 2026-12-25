@@ -120,7 +120,7 @@ DevHub serves its frames (`/.devhub/parts.css` and `parts.js`), speaking
 
   ```toml
   [extensions."statiolake/review-relay"]
-  version = "v0.14.0"
+  version = "v0.14.1"
   ```
 - **API**: `@devhub/api` is pinned to a DevHub commit (`package.json`,
   DevHub `98ad59c6`), and the manifest is written for DevHub's extension
