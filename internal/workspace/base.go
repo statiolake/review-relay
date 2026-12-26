@@ -103,6 +103,9 @@ const prTTL = 5 * time.Minute
 // was cut from is taken, and said so.
 const prTimeout = 5 * time.Second
 
+// fetchTimeout is how long bringing the pull request's base here may take.
+const fetchTimeout = 30 * time.Second
+
 // AskInBackground has GitHub asked without anything waiting for it: the base
 // is what is known until it answers, and told is called then.
 func (w *Workspace) AskInBackground(told func()) {
@@ -348,8 +351,8 @@ func (w *Workspace) baseBranch() (chosen, error) {
 	}
 	w.bases.mu.Lock()
 	defer w.bases.mu.Unlock()
-	h := w.historyOf(b)
 	pr, asking := w.pullRequestOf(b)
+	h := w.historyOf(b)
 	doubt := pr.doubt
 
 	name := b.configured(choiceKey)
@@ -990,6 +993,10 @@ func (w *Workspace) pullRequestOf(b *branches) (pr pullRequest, asking bool) {
 	}
 	if f.told == nil {
 		f.pr[name] = w.askPullRequest(b, held)
+		// Its base may have been fetched.
+		if now, err := w.readBranches(); err == nil {
+			*b = *now
+		}
 		return f.pr[name], false
 	}
 	f.asked[name] = true
@@ -1040,20 +1047,21 @@ type pullRequest struct {
 	number     int
 	base       string    // the base's branch name
 	repository string    // the base's repository, OWNER/NAME
-	doubt      *Sentence // why GitHub could not say
+	doubt      *Sentence // why GitHub could not say, or its base not be fetched
 	at         time.Time
 }
 
 // askPullRequest asks GitHub, with the person's gh, for the open pull
 // request of the current branch. That it could not say is told (doubt),
 // unless it said before (held): that holds. In a repository that is not
-// GitHub's there is nothing to ask it for.
+// GitHub's there is nothing to ask it for. The pull request's base is as
+// GitHub has it once this returns (fetchBase).
 func (w *Workspace) askPullRequest(b *branches, held pullRequest) (pr pullRequest) {
 	defer func() {
 		if pr.doubt != nil && !b.onGitHub() {
 			pr.doubt = nil
 		}
-		if pr.doubt != nil && held.number != 0 {
+		if pr.doubt != nil && pr.number == 0 && held.number != 0 {
 			pr = held
 		}
 		pr.at = time.Now()
@@ -1063,14 +1071,7 @@ func (w *Workspace) askPullRequest(b *branches, held pullRequest) (pr pullReques
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "pr", "view", "--json", "number,baseRefName,state,url")
-	cmd.Dir = w.Root
-	cmd.Env = append(append(os.Environ(), w.env...), "GH_PROMPT_DISABLED=1", "NO_COLOR=1")
-	cmd.WaitDelay = time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	said := strings.TrimSpace(stderr.String())
+	out, said, err := w.runGh(ctx, "pr", "view", "--json", "number,baseRefName,state,url")
 	switch {
 	case ctx.Err() != nil:
 		return unknown("ghTimeout", fmt.Sprintf("gh pr view did not answer in %s", prTimeout), strconv.Itoa(int(prTimeout.Seconds())))
@@ -1097,10 +1098,68 @@ func (w *Workspace) askPullRequest(b *branches, held pullRequest) (pr pullReques
 	if view.State != "OPEN" {
 		return pullRequest{}
 	}
-	return pullRequest{
-		number: view.Number, base: view.BaseRefName,
-		repository: repositoryOf(strings.TrimSuffix(view.URL, fmt.Sprintf("/pull/%d", view.Number))),
+	repository := strings.TrimSuffix(view.URL, fmt.Sprintf("/pull/%d", view.Number))
+	pr = pullRequest{number: view.Number, base: view.BaseRefName, repository: repositoryOf(repository)}
+	pr.doubt = w.fetchBase(b, pr, hostOf(repository))
+	return pr
+}
+
+// runGh runs the person's gh here, never asking them anything: what it
+// answered, and what it said beside it.
+func (w *Workspace) runGh(ctx context.Context, args ...string) (out []byte, said string, err error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Dir = w.Root
+	cmd.Env = append(append(os.Environ(), w.env...), "GH_PROMPT_DISABLED=1", "NO_COLOR=1")
+	cmd.WaitDelay = time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err = cmd.Output()
+	return out, strings.TrimSpace(stderr.String()), err
+}
+
+// fetchBase brings the pull request's base here as GitHub has it: where this
+// branch left it is worked out in this clone, which without it, or with an
+// old one, would show another branch's changes as this one's. Only that
+// remote-tracking branch is moved, and the remote is left alone when GitHub
+// says it is where it is here: a fetch may need the person's key. That it
+// could not be is told.
+func (w *Workspace) fetchBase(b *branches, pr pullRequest, host string) *Sentence {
+	remote := b.remoteOf(pr.repository)
+	if remote == "" {
+		return nil // said by pullRequestBase
 	}
+	ref := remotes + remote + "/" + pr.base
+	if here, ok := b.find(ref); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
+		defer cancel()
+		tip, _, err := w.runGh(ctx, "api", "--hostname", host, "repos/"+pr.repository+"/git/ref/heads/"+pr.base, "--jq", ".object.sha")
+		if err == nil && strings.TrimSpace(string(tip)) == here.commit {
+			return nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", w.Root, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, "+"+heads+pr.base+":"+ref)
+	// Nobody is there to answer a question.
+	cmd.Env = append(append(os.Environ(), w.env...), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "GCM_INTERACTIVE=never")
+	if os.Getenv("GIT_SSH") == "" {
+		ssh := cmp.Or(os.Getenv("GIT_SSH_COMMAND"), b.config["core.sshcommand"], "ssh")
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+ssh+" -o BatchMode=yes")
+	}
+	cmd.WaitDelay = time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	why, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+	if ctx.Err() != nil {
+		why = fmt.Sprintf("no answer in %s", fetchTimeout)
+	}
+	why = cmp.Or(why, err.Error())
+	number := strconv.Itoa(pr.number)
+	return sentence("prFetchFailed", fmt.Sprintf("the base of pull request #%s could not be fetched, so what this clone has of it may be old or missing: git fetch %s %s: %s", number, remote, pr.base, why), number, remote, pr.base, why)
 }
 
 // remoteURLs are the remotes' URLs, by the remote's name.
@@ -1130,12 +1189,7 @@ func (b *branches) onGitHub() bool {
 // pullRequestBase is the pull request's base in this clone: the branch of
 // the remote that is the pull request's repository.
 func (w *Workspace) pullRequestBase(b *branches, pr pullRequest) (string, *Sentence) {
-	remote := ""
-	for name, url := range b.remoteURLs() {
-		if strings.EqualFold(repositoryOf(url), pr.repository) && (remote == "" || name < remote) {
-			remote = name
-		}
-	}
+	remote := b.remoteOf(pr.repository)
 	number := strconv.Itoa(pr.number)
 	if remote == "" {
 		return "", sentence("prElsewhere", fmt.Sprintf("the base of pull request #%s is %s of %s, which is no remote of this clone", number, pr.base, pr.repository), number, pr.base, pr.repository)
@@ -1145,6 +1199,24 @@ func (w *Workspace) pullRequestBase(b *branches, pr pullRequest) (string, *Sente
 		return "", sentence("prNotFetched", fmt.Sprintf("the base of pull request #%s, %s/%s, is not in this clone: git fetch %s %s", number, remote, pr.base, remote, pr.base), number, remote, pr.base)
 	}
 	return ref, nil
+}
+
+// remoteOf is the remote that is a repository (OWNER/NAME), "" when none is.
+func (b *branches) remoteOf(repository string) string {
+	remote := ""
+	for name, url := range b.remoteURLs() {
+		if strings.EqualFold(repositoryOf(url), repository) && (remote == "" || name < remote) {
+			remote = name
+		}
+	}
+	return remote
+}
+
+// hostOf is the host of a web URL.
+func hostOf(web string) string {
+	_, rest, _ := strings.Cut(web, "://")
+	host, _, _ := strings.Cut(rest, "/")
+	return host
 }
 
 // repositoryOf is OWNER/NAME of a repository's URL (https, ssh or scp's form).

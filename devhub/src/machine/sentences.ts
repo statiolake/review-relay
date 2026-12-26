@@ -22,6 +22,8 @@ const SAID: Readonly<Record<string, (...values: string[]) => string>> = {
     `PR #${number} のベースは ${repository} の ${base} ですが、そのリポジトリはこのクローンのリモートにありません。`,
   prNotFetched: (number, remote, base) =>
     `PR #${number} のベース ${remote}/${base} がこのクローンにありません。git fetch ${remote} ${base} を実行してください。`,
+  prFetchFailed: (number, remote, base, why) =>
+    `PR #${number} のベース ${remote}/${base} を取り込めませんでした。手元のものが古いか、ないかもしれません。git fetch ${remote} ${base} を実行してから再読込してください: ${why}`,
   notInDiff: (path) => `${path} はもうこの差分にありません。`,
   movedOn: (path) => `${path} は見ているあいだに変わりました。もう一度見てから、確認済みにしてください。`,
 };

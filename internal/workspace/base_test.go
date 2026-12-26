@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,6 +44,14 @@ func gh(t *testing.T, script string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// onGitHub has dir's origin be acme/app on GitHub, still fetched from where it is.
+func onGitHub(t *testing.T, dir string) {
+	t.Helper()
+	const url = "git@github.com:acme/app.git"
+	git(t, dir, "config", "url."+filepath.Join(filepath.Dir(dir), "origin")+".insteadOf", url)
+	git(t, dir, "config", "remote.origin.url", url)
 }
 
 func commit(t *testing.T, dir, name string) {
@@ -188,7 +197,7 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 	git(t, dir, "switch", "-qc", "x", "--no-track", "origin/feature")
 	commit(t, dir, "x1")
 	git(t, dir, "push", "-q", "origin", "x")
-	git(t, dir, "config", "remote.origin.url", "git@github.com:acme/app.git")
+	onGitHub(t, dir)
 	view := func(base, state, repository string) string {
 		return `echo '{"number":7,"baseRefName":"` + base + `","state":"` + state + `","url":"https://github.com/` + repository + `/pull/7"}'`
 	}
@@ -202,7 +211,7 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 		view("gone", "OPEN", "acme/app"):                           "git fetch origin gone",
 		view("release", "OPEN", "else/app"):                        "no remote of this clone",
 		`echo 'error connecting to api.github.com' >&2; exit 1`:    "error connecting",
-		`echo 'not json'`: "not JSON",
+		`echo 'not json'`:                                          "not JSON",
 	} {
 		gh(t, script)
 		if b := baseOf(t, dir); b.Name != "origin/feature" || b.By != ByNearest || (doubt == "") != (b.Doubt == nil) || b.Doubt != nil && !strings.Contains(b.Doubt.Text, doubt) {
@@ -245,6 +254,64 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 	w.ForgetBase()
 	if got := named(); got != "origin/develop" {
 		t.Fatalf("not asked again: %s", got)
+	}
+}
+
+// The base is fetched when GitHub's is not this clone's, and only then.
+func TestAPullRequestsBaseIsFetched(t *testing.T) {
+	dir := baseRepo(t)
+	origin := filepath.Join(filepath.Dir(dir), "origin")
+	git(t, dir, "switch", "-qc", "x", "--no-track", "origin/feature")
+	commit(t, dir, "x1")
+	git(t, dir, "push", "-q", "origin", "x")
+	onGitHub(t, dir)
+	rev := func(in, name string) string {
+		out, err := exec.Command("git", "-C", in, "rev-parse", name).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tip := func(sha string) {
+		gh(t, `if [ "$1" = api ]; then echo '`+sha+`'; else echo '{"number":7,"baseRefName":"feature","state":"OPEN","url":"https://github.com/acme/app/pull/7"}'; fi`)
+	}
+
+	// Not here at all.
+	left := rev(origin, "feature")
+	git(t, dir, "update-ref", "-d", "refs/remotes/origin/feature")
+	tip(left)
+	if b := baseOf(t, dir); b.Name != "origin/feature" || b.By != ByPullRequest || b.Commit != left || b.Doubt != nil {
+		t.Fatalf("missing: %+v", b)
+	}
+
+	// An old one, whose newer commits this branch has merged.
+	git(t, origin, "switch", "-q", "feature")
+	commit(t, origin, "feature2")
+	moved := rev(origin, "feature")
+	git(t, dir, "pull", "-q", "--no-rebase", "--no-edit", origin, "feature")
+	if rev(dir, "origin/feature") != left {
+		t.Fatal("origin/feature is not old")
+	}
+	develop := rev(dir, "origin/develop")
+	git(t, origin, "switch", "-q", "develop")
+	commit(t, origin, "three")
+	tip(moved)
+	if b := baseOf(t, dir); b.Commit != moved || b.Doubt != nil {
+		t.Fatalf("old: %+v, want %s", b, moved)
+	}
+	if rev(dir, "origin/develop") != develop {
+		t.Error("another branch was moved")
+	}
+
+	// As GitHub has it: the remote, which is gone, is not asked.
+	git(t, dir, "config", "remote.origin.url", "https://github.invalid/acme/app")
+	if b := baseOf(t, dir); b.Commit != moved || b.Doubt != nil {
+		t.Fatalf("up to date: %+v", b)
+	}
+	// What cannot be fetched is compared with as it is, and said.
+	tip(strings.Repeat("0", 40))
+	if b := baseOf(t, dir); b.By != ByPullRequest || b.Commit != moved || b.Doubt == nil || b.Doubt.Code != "prFetchFailed" {
+		t.Fatalf("unreachable: %+v", b)
 	}
 }
 
@@ -350,7 +417,7 @@ func TestGitHubIsNotWaitedFor(t *testing.T) {
 	git(t, dir, "switch", "-qc", "x", "--no-track", "origin/feature")
 	commit(t, dir, "x1")
 	git(t, dir, "push", "-q", "origin", "x")
-	git(t, dir, "config", "remote.origin.url", "git@github.com:acme/app.git")
+	onGitHub(t, dir)
 	gate := filepath.Join(t.TempDir(), "gate")
 	gh(t, `while [ ! -e '`+gate+`' ]; do sleep 0.05; done
 echo '{"number":7,"baseRefName":"release","state":"OPEN","url":"https://github.com/acme/app/pull/7"}'`)

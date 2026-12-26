@@ -65,7 +65,8 @@ root sees the same threads and the same marks.
   unchanged file as it is); a snapshot against now; the base a branch is
   compared with (`base.go`: the one chosen for it, kept as
   `branch.<name>.review-relay-base` in the repository's configuration, else
-  its open pull request's, asked with `gh`, else the branch it was cut
+  its open pull request's, asked with `gh` and fetched when this clone's is
+  not GitHub's, else the branch it was cut
   from). The branch it was cut from is found from the branch's own reflog
   and history: the walk goes back over the commits the branch made to the
   first it did not. The branches and the configuration are read with two
