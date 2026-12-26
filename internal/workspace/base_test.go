@@ -211,7 +211,7 @@ func TestAPullRequestsBaseIsTheBase(t *testing.T) {
 		view("gone", "OPEN", "acme/app"):                           "git fetch origin gone",
 		view("release", "OPEN", "else/app"):                        "no remote of this clone",
 		`echo 'error connecting to api.github.com' >&2; exit 1`:    "error connecting",
-		`echo 'not json'`:                                          "not JSON",
+		`echo 'not json'`: "not JSON",
 	} {
 		gh(t, script)
 		if b := baseOf(t, dir); b.Name != "origin/feature" || b.By != ByNearest || (doubt == "") != (b.Doubt == nil) || b.Doubt != nil && !strings.Contains(b.Doubt.Text, doubt) {
