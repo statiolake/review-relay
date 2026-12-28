@@ -654,7 +654,9 @@ export class ReviewPage {
   async #reread(): Promise<void> {
     const { scope } = this.#state!;
     if (this.#shown) {
-      await this.#io.machine(MACHINE.reread, scope as unknown as Json);
+      // Not followed since it was refused: followed now, which reads it.
+      if (!this.#following) await this.#follow(scope);
+      else await this.#io.machine(MACHINE.reread, scope as unknown as Json);
       return;
     }
     let files: FilesAnswer | undefined;

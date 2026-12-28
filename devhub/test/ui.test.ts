@@ -457,6 +457,13 @@ describe("the review page", () => {
     // Nothing is followed, so hiding asks nothing of the part that is down.
     await t.review.hide();
     expect(t.calls.at(-1)?.method).toBe("follow");
+    // Read again once it runs, it is followed, and let go of when hidden.
+    await t.review.show();
+    t.runs();
+    await t.ask("reread");
+    expect(t.last("files")).toMatchObject({ error: null });
+    await t.review.hide();
+    expect(t.calls.slice(-1).map((one) => one.method)).toEqual(["unfollow"]);
   });
 
   it("refuses an empty comment and one on no lines", async () => {
