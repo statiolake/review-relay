@@ -110,8 +110,12 @@ export function activate(ctx: ExtensionContext): void {
     async (scope) => (await files(parseScope(scope))) as unknown as Json,
   );
   ctx.handle(MACHINE.reread, async (scope) => {
-    const path = scopedPath("/v1/files", parseScope(scope), { reread: "1" });
+    const asked = parseScope(scope);
+    const path = scopedPath("/v1/files", asked, { reread: "1" });
     said = undefined;
+    // Not followed yet (the page's `follow` was refused while this part could
+    // not run) or not any more (this part was started again since).
+    if (follower.following === undefined) await follower.follow(asked);
     // Refused, the read that follows is too, and tells it.
     await follower.during(() => core.request("GET", path).catch(() => undefined));
   });

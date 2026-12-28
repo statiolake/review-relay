@@ -149,6 +149,10 @@ export class ReviewPage {
   /** The Workspace's Agents, as last asked. */
   #agents: readonly AgentRef[] = [];
   #shown = false;
+  /** The shows under way: each ends following the scope, or refused. */
+  #showing = 0;
+  /** The scope is followed while the page is shown; not when the machine part refused it. */
+  #following = false;
   /** The Editor's place last taken or given (`file:line`): a show with the same one leaves the review where it is. */
   #editorSeen: string | undefined;
   /** The changes of the review's state and what is sent of it, one at a time, each on the state the last one left. */
@@ -178,16 +182,44 @@ export class ReviewPage {
   /** The page came on screen: the state read once, the Agent beside, and following the scope. */
   async show(): Promise<void> {
     this.#shown = true;
+    this.#showing += 1;
+    try {
+      await this.#showNow();
+    } finally {
+      this.#showing -= 1;
+    }
+  }
+
+  async #showNow(): Promise<void> {
     const state = await this.#stateRead();
     await this.#agentsRead();
     await this.#tell();
     if (!this.#shown) return;
-    await this.#io.machine(MACHINE.follow, state.scope as unknown as Json);
+    await this.#follow(state.scope);
     await this.followEditor(false);
+  }
+
+  /**
+   * Follows `scope`. Refused (the machine part does not run), the page says
+   * why in the place of the files, with the press that asks again, rather
+   * than waiting for files nobody reads.
+   */
+  async #follow(scope: Scope): Promise<void> {
+    this.#following = true;
+    try {
+      await this.#io.machine(MACHINE.follow, scope as unknown as Json);
+    } catch (error: unknown) {
+      this.#following = false;
+      this.#io.log.error(message(error));
+      if (sameScope(scope, this.#state!.scope)) await this.#take(scope, undefined, message(error));
+    }
   }
 
   async hide(): Promise<void> {
     this.#shown = false;
+    // A part that followed nothing (it could not run) has nothing to stop.
+    if (!this.#following) return;
+    this.#following = false;
     await this.#io.machine(MACHINE.unfollow);
   }
 
@@ -315,8 +347,13 @@ export class ReviewPage {
     // is refused here, and nothing is written over it.
     await this.#stateRead();
     switch (op) {
-      case "hello":
-        return (await this.#hello()) as unknown as Json;
+      case "hello": {
+        const hello = await this.#hello();
+        // The show that could not read the review followed nothing: read now, it is shown.
+        if (this.#shown && !this.#following && this.#showing === 0)
+          void this.show().catch((error: unknown) => this.#fail(error));
+        return hello as unknown as Json;
+      }
       case "view":
         return await this.#io.machine<Json>(
           MACHINE.view,
@@ -609,7 +646,7 @@ export class ReviewPage {
     await this.#edit((state) => ({ ...state, scope }));
     this.#files = undefined;
     this.#error = undefined;
-    if (this.#shown) await this.#io.machine(MACHINE.follow, scope as unknown as Json);
+    if (this.#shown) await this.#follow(scope);
     else await this.#reread();
   }
 

@@ -270,6 +270,17 @@ describe("the machine part", () => {
     expect(part.told).toHaveLength(5);
   });
 
+  it("follows the scope it is asked to read again when it follows none", async () => {
+    const folder = repository();
+    const part = start(folder, "w7");
+    await part.call("reread", UNCOMMITTED);
+    expect(part.told).toEqual([
+      expect.objectContaining({ workspace: "w7", scope: UNCOMMITTED }),
+    ]);
+    expect(part.lines).toContain("info: following with events");
+    await part.call("unfollow");
+  });
+
   it("follows a linked worktree's HEAD, and the refs in its common directory", async () => {
     const main = repository();
     const linked = join(scratch, `linked${String(repositories)}`);

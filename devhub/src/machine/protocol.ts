@@ -279,7 +279,7 @@ export const MACHINE = {
   revisions: "revisions",
   /** `locate(scope, listing, comments)`: where each comment's lines are now, by its id. */
   locate: "locate",
-  /** `reread(scope)`, the scope followed: its base is found anew, GitHub asked again, and it is told whether or not it changed. */
+  /** `reread(scope)`, of the page shown: followed if it is not yet, its base found anew, GitHub asked again, and it is told whether or not it changed. */
   reread: "reread",
   importMarks: "importMarks",
   follow: "follow",

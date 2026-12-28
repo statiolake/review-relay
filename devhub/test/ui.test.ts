@@ -81,6 +81,8 @@ async function shown(
     chosen?: string;
     /** `state.get` refuses with this. */
     unreadable?: string;
+    /** The machine part does not run at first: every call of it refuses with this. */
+    down?: string;
     state?: Partial<ReviewState>;
     /** The Workspace's storage, to open the page again over. */
     stored?: { writing?: Writing | undefined; place?: Kept | undefined };
@@ -110,6 +112,7 @@ async function shown(
   const beside = "beside" in options ? options.beside : agents[0];
   let chosen = options.chosen;
   let unreadable = options.unreadable;
+  let down = options.down;
   let files = options.files ?? filesOf(file("a.ts"));
   let frameListener: ((message: Json) => void) | undefined;
   const handlers: Record<string, () => void> = {};
@@ -134,6 +137,7 @@ async function shown(
   let review!: ReviewPage;
   const machine = async (method: string, ...args: Json[]): Promise<Json | undefined> => {
     calls.push({ method, args });
+    if (down !== undefined) throw new Error(down);
     switch (method) {
       case "state.get":
         if (unreadable !== undefined) throw new Error(unreadable);
@@ -224,7 +228,7 @@ async function shown(
     },
     "/work",
   );
-  if (unreadable === undefined) await review.show();
+  if (unreadable === undefined && down === undefined) await review.show();
   let nextId = 1;
   /** A request of the frame's, and its answer (a rejection carries the part's sentence). */
   const ask = async (op: string, args: Record<string, Json> = {}): Promise<Json> => {
@@ -266,6 +270,9 @@ async function shown(
     },
     readable: () => {
       unreadable = undefined;
+    },
+    runs: (why?: string) => {
+      down = why;
     },
     chosen: () => chosen,
     pagesShown: () => pagesShown,
@@ -426,6 +433,30 @@ describe("the review page", () => {
     t.readable();
     const hello = (await t.ask("hello")) as unknown as Hello;
     expect(hello.snapshot.scope).toEqual({ kind: "uncommitted" });
+  });
+
+  it("follows the scope once the machine part runs that did not when the page was shown: shown again, or asked again", async () => {
+    for (const again of ["show", "hello"] as const) {
+      const t = await shown({ down: "信頼していないため" });
+      await expect(t.review.show()).rejects.toThrow("信頼していないため");
+      await expect(t.ask("hello")).rejects.toThrow("信頼していないため");
+      t.runs();
+      if (again === "show") await t.review.show();
+      else await t.ask("hello");
+      await t.settle();
+      expect(t.calls.filter((one) => one.method === "follow"), again).toHaveLength(1);
+      expect(t.last("files"), again).toMatchObject({ files: { files: [{ path: "a.ts" }] }, error: null });
+    }
+  });
+
+  it("says why in the files' place when the scope is not followed", async () => {
+    const t = await shown();
+    t.runs("the part is down");
+    await t.review.show();
+    expect(t.last("files")).toMatchObject({ files: null, error: "the part is down" });
+    // Nothing is followed, so hiding asks nothing of the part that is down.
+    await t.review.hide();
+    expect(t.calls.at(-1)?.method).toBe("follow");
   });
 
   it("refuses an empty comment and one on no lines", async () => {

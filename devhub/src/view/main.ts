@@ -58,7 +58,11 @@ function takePicked(): void {
 
 function told(event: FrameEvent): void {
   // Told before the page has begun, it is in the answer the page waits for.
-  if (!state.ready) return;
+  if (!state.ready) {
+    // Refused when it asked, and the part can read the review now: asked again.
+    if (state.refused !== null && event.type === "snapshot") again();
+    return;
+  }
   if (event.type === "open") {
     openFile(event.path, { side: "new", start: event.line, end: event.line });
     return;
@@ -89,15 +93,20 @@ async function begin(): Promise<void> {
   }
 }
 
+/** Asks for the review again, after it was refused. */
+function again(): void {
+  change(() => {
+    state.refused = null;
+  });
+  void begin();
+}
+
 // --- the person's hands --------------------------------------------------------------
 
 function onClick(event: MouseEvent): void {
   const target = event.target as Element;
   if (target.closest("#again") !== null) {
-    change(() => {
-      state.refused = null;
-    });
-    void begin();
+    again();
     return;
   }
   const pressed = target.closest<HTMLElement>("[data-do]");
